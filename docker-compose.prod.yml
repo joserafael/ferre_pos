@@ -1,0 +1,93 @@
+services:
+  web:
+    build:
+      context: .
+      dockerfile: Dockerfile.web.prod
+      args:
+        VITE_API_URL: /api
+    restart: unless-stopped
+    expose:
+      - "80"
+    depends_on:
+      - app
+    networks:
+      - ferre_pos_net
+
+  app:
+    build:
+      context: .
+      dockerfile: Dockerfile.php.prod
+    restart: unless-stopped
+    environment:
+      CI_ENVIRONMENT: production
+      app.baseURL: ${APP_BASE_URL}
+      app.indexPage: ""
+      # MySQL
+      database.default.hostname: db
+      database.default.port: 3306
+      database.default.database: ${MYSQL_DATABASE:-ferre_pos_db}
+      database.default.username: ${MYSQL_USER:-ferre_user}
+      database.default.password: ${MYSQL_PASSWORD}
+      database.default.DBDriver: MySQLi
+      # Redis
+      cache.handler: redis
+      cache.redis.host: redis
+      cache.redis.password: ""
+      cache.redis.port: 6379
+      cache.redis.timeout: 0
+      cache.redis.database: 0
+      # JWT
+      JWT_SECRET: ${JWT_SECRET}
+      JWT_TTL: ${JWT_TTL:-86400}
+    volumes:
+      - api_uploads:/var/www/html/ferre_pos_api/writable/uploads
+      - api_logs:/var/www/html/ferre_pos_api/writable/logs
+    depends_on:
+      db:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    networks:
+      - ferre_pos_net
+
+  db:
+    image: mysql:8.0
+    restart: unless-stopped
+    environment:
+      MYSQL_DATABASE: ${MYSQL_DATABASE:-ferre_pos_db}
+      MYSQL_USER: ${MYSQL_USER:-ferre_user}
+      MYSQL_PASSWORD: ${MYSQL_PASSWORD}
+      MYSQL_ROOT_PASSWORD: ${MYSQL_ROOT_PASSWORD}
+    volumes:
+      - mysql_data:/var/lib/mysql
+    healthcheck:
+      test: ["CMD-SHELL", "mysqladmin ping -h localhost -u root -p$$MYSQL_ROOT_PASSWORD --silent"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 30s
+    networks:
+      - ferre_pos_net
+
+  redis:
+    image: redis:alpine
+    restart: unless-stopped
+    volumes:
+      - redis_data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    networks:
+      - ferre_pos_net
+
+volumes:
+  mysql_data:
+  redis_data:
+  api_uploads:
+  api_logs:
+
+networks:
+  ferre_pos_net:
+    driver: bridge
