@@ -30,18 +30,14 @@ describe('LoginView Component', () => {
     expect(wrapper.text()).toContain('FERREPOS VENEZUELA')
   })
 
-  it('los botones de demo rellenan automáticamente las credenciales', async () => {
+  it('inicia con campos vacíos y sin botones de credenciales demo', () => {
     const wrapper = mount(LoginView, {
       global: { plugins: [router] }
     })
 
-    const buttons = wrapper.findAll('.demo-credentials button')
-    expect(buttons).toHaveLength(2)
-
-    // Clic en Cajero
-    await buttons[1].trigger('click')
-    expect(wrapper.find('input[type="text"]').element.value).toBe('cajero')
-    expect(wrapper.find('input[type="password"]').element.value).toBe('cajero123')
+    expect(wrapper.find('input[type="text"]').element.value).toBe('')
+    expect(wrapper.find('input[type="password"]').element.value).toBe('')
+    expect(wrapper.find('.demo-credentials').exists()).toBe(false)
   })
 
   it('llama a authStore.login con las credenciales ingresadas al enviar el formulario', async () => {

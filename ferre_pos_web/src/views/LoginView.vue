@@ -6,8 +6,8 @@ import { useAuthStore } from '@/stores/authStore'
 const router = useRouter()
 const authStore = useAuthStore()
 
-const username = ref('admin')
-const password = ref('admin123')
+const username = ref('')
+const password = ref('')
 const loading = ref(false)
 const errorMsg = ref('')
 
@@ -22,11 +22,6 @@ async function handleLogin() {
   } finally {
     loading.value = false
   }
-}
-
-function usarDemo(user, pass) {
-  username.value = user
-  password.value = pass
 }
 </script>
 
@@ -55,23 +50,9 @@ function usarDemo(user, pass) {
         </div>
 
         <button type="submit" class="btn btn-primary" style="width: 100%; padding: 0.75rem" :disabled="loading">
-          {{ loading ? 'Autenticando JWT...' : 'Ingresar al Sistema POS' }}
+          {{ loading ? 'Autenticando...' : 'Ingresar al Sistema POS' }}
         </button>
       </form>
-
-      <div class="demo-credentials">
-        <div style="font-size: 0.75rem; color: var(--text-muted); margin-bottom: 0.4rem">
-          Accesos rápidos configurados en Seeder:
-        </div>
-        <div style="display: flex; gap: 0.5rem">
-          <button type="button" class="btn btn-outline btn-sm" style="flex: 1" @click="usarDemo('admin', 'admin123')">
-            Admin (admin / admin123)
-          </button>
-          <button type="button" class="btn btn-outline btn-sm" style="flex: 1" @click="usarDemo('cajero', 'cajero123')">
-            Cajero (cajero / cajero123)
-          </button>
-        </div>
-      </div>
     </div>
   </div>
 </template>
@@ -118,11 +99,5 @@ function usarDemo(user, pass) {
 .login-header p {
   font-size: 0.82rem;
   color: var(--text-muted);
-}
-
-.demo-credentials {
-  margin-top: 1.25rem;
-  padding-top: 1rem;
-  border-top: 1px dashed var(--border-color);
 }
 </style>
