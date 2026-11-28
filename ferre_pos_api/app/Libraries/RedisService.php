@@ -2,12 +2,13 @@
 
 namespace App\Libraries;
 
+use Predis\Client as PredisClient;
 use Redis;
 use Throwable;
 
 class RedisService
 {
-    private static ?Redis $client = null;
+    private static Redis|PredisClient|null $client = null;
     private static bool $connectionFailed = false;
 
     private const PREFIX = 'ferrepos:';
@@ -15,15 +16,15 @@ class RedisService
     private static function log(string $level, string $message): void
     {
         if (function_exists('log_message')) {
-            self::log($level, $message);
+            log_message($level, $message);
         }
     }
 
     /**
-     * Obtiene una instancia singleton conectada de Redis.
+     * Obtiene una instancia singleton conectada de Redis (extensión phpredis o Predis).
      * Si no se puede conectar, retorna null de forma segura sin abortar la app.
      */
-    public static function getClient(): ?Redis
+    public static function getClient(): Redis|PredisClient|null
     {
         if (self::$connectionFailed) {
             return null;
@@ -47,26 +48,54 @@ class RedisService
             $password    = $redisConfig['password'] ?? (function_exists('env') ? env('REDIS_PASSWORD', null) : (getenv('REDIS_PASSWORD') ?: null));
             $database    = (int) ($redisConfig['database'] ?? 0);
             $timeout     = (float) ($redisConfig['timeout'] ?? 1.5);
-
-            $redis = new Redis();
-            $connected = $redis->connect($host, $port, $timeout);
-
-            if (!$connected) {
-                self::$connectionFailed = true;
-                self::log('error', "RedisService: No se pudo conectar a {$host}:{$port}");
-                return null;
+            if ($timeout <= 0) {
+                $timeout = 1.5;
             }
 
-            if (!empty($password)) {
-                $redis->auth($password);
+            if (class_exists(Redis::class)) {
+                $redis     = new Redis();
+                $connected = $redis->connect($host, $port, $timeout);
+
+                if (!$connected) {
+                    self::$connectionFailed = true;
+                    self::log('error', "RedisService: No se pudo conectar a {$host}:{$port}");
+                    return null;
+                }
+
+                if (!empty($password)) {
+                    $redis->auth($password);
+                }
+
+                if ($database > 0) {
+                    $redis->select($database);
+                }
+
+                self::$client = $redis;
+                return self::$client;
             }
 
-            if ($database > 0) {
-                $redis->select($database);
+            if (class_exists(PredisClient::class)) {
+                $params = [
+                    'scheme'   => 'tcp',
+                    'host'     => $host,
+                    'port'     => $port,
+                    'database' => $database,
+                    'timeout'  => $timeout,
+                ];
+                if (!empty($password)) {
+                    $params['password'] = $password;
+                }
+
+                $predis = new PredisClient($params);
+                $predis->ping();
+
+                self::$client = $predis;
+                return self::$client;
             }
 
-            self::$client = $redis;
-            return self::$client;
+            self::$connectionFailed = true;
+            self::log('error', 'RedisService: Ni phpredis ni predis/predis están disponibles.');
+            return null;
         } catch (Throwable $e) {
             self::$connectionFailed = true;
             self::log('error', 'RedisService connection error: ' . $e->getMessage());
@@ -153,7 +182,9 @@ class RedisService
         $key   = self::PREFIX . 'lock:' . $resource;
 
         try {
-            $acquired = $redis->set($key, $token, ['NX', 'EX' => $ttlSeconds]);
+            $acquired = $redis instanceof PredisClient
+                ? $redis->set($key, $token, 'EX', $ttlSeconds, 'NX')
+                : $redis->set($key, $token, ['NX', 'EX' => $ttlSeconds]);
             return $acquired ? $token : null;
         } catch (Throwable $e) {
             self::log('warning', "Redis acquireLock error for {$resource}: " . $e->getMessage());
@@ -176,7 +207,10 @@ class RedisService
         $script = 'if redis.call("get", KEYS[1]) == ARGV[1] then return redis.call("del", KEYS[1]) else return 0 end';
 
         try {
-            return (bool) $redis->eval($script, [$key, $token], 1);
+            $res = $redis instanceof PredisClient
+                ? $redis->eval($script, 1, $key, $token)
+                : $redis->eval($script, [$key, $token], 1);
+            return (bool) $res;
         } catch (Throwable $e) {
             self::log('warning', "Redis releaseLock error for {$resource}: " . $e->getMessage());
             return false;
@@ -297,7 +331,7 @@ class RedisService
 
         try {
             $val = $redis->get(self::PREFIX . 'reserve:prod:' . $productoId);
-            return $val !== false ? max(0.000, round((float) $val, 3)) : 0.000;
+            return ($val !== false && $val !== null) ? max(0.000, round((float) $val, 3)) : 0.000;
         } catch (Throwable $e) {
             return 0.000;
         }
@@ -434,12 +468,12 @@ class RedisService
         $key = self::PREFIX . 'ratelimit:' . $identifier;
 
         try {
-            $current = $redis->incr($key);
+            $current = (int) $redis->incr($key);
             if ($current === 1) {
                 $redis->expire($key, $windowSeconds);
             }
 
-            $ttl = $redis->ttl($key);
+            $ttl = (int) $redis->ttl($key);
             if ($ttl < 0) {
                 $redis->expire($key, $windowSeconds);
                 $ttl = $windowSeconds;
@@ -545,7 +579,7 @@ class RedisService
 
         try {
             $revokedAt = $redis->get($key);
-            if ($revokedAt !== false && (int) $revokedAt > $tokenIat) {
+            if ($revokedAt !== false && $revokedAt !== null && (int) $revokedAt > $tokenIat) {
                 return true;
             }
         } catch (Throwable $e) {

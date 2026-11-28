@@ -29,8 +29,8 @@ services:
       database.default.username: ${MYSQL_USER:-ferre_user}
       database.default.password: ${MYSQL_PASSWORD}
       database.default.DBDriver: MySQLi
-      # Redis
-      cache.handler: redis
+      # Redis (cliente Predis en PHP puro, compatible con PHP 8.6)
+      cache.handler: predis
       cache.redis.host: redis
       cache.redis.password: ""
       cache.redis.port: 6379
