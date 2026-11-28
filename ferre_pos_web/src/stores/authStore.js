@@ -26,17 +26,20 @@ export const useAuthStore = defineStore('auth', () => {
   }
 
   async function logout() {
-    try {
-      if (token.value) {
-        await api.post('/auth/logout')
+    const currentToken = token.value
+    token.value = ''
+    usuario.value = null
+    localStorage.removeItem('ferrepos_token')
+    localStorage.removeItem('ferrepos_user')
+
+    if (currentToken) {
+      try {
+        await api.post('/auth/logout', null, {
+          headers: { Authorization: `Bearer ${currentToken}` }
+        })
+      } catch (_) {
+        // Si falla la red, la sesión local ya fue limpiada
       }
-    } catch (_) {
-      // Si falla la red, el cliente igual limpia su sesión local
-    } finally {
-      token.value = ''
-      usuario.value = null
-      localStorage.removeItem('ferrepos_token')
-      localStorage.removeItem('ferrepos_user')
     }
   }
 

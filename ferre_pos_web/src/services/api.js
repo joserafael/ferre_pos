@@ -20,7 +20,11 @@ api.interceptors.response.use(
   (response) => response.data,
   (error) => {
     const status = error.response?.status
-    if (status === 401 && !error.config?.url?.includes('/auth/login')) {
+    if (
+      status === 401 &&
+      !error.config?.url?.includes('/auth/login') &&
+      !error.config?.url?.includes('/auth/logout')
+    ) {
       localStorage.removeItem('ferrepos_token')
       localStorage.removeItem('ferrepos_user')
       if (window.location.pathname !== '/login') {

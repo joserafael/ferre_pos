@@ -45,9 +45,10 @@ async function guardarNuevaTasa() {
   }
 }
 
-function cerrarSesion() {
-  authStore.logout()
-  router.push('/login')
+async function cerrarSesion() {
+  const logoutPromise = authStore.logout()
+  await router.replace('/login')
+  await logoutPromise
 }
 </script>
 
@@ -94,9 +95,9 @@ function cerrarSesion() {
       </nav>
 
       <div class="sidebar-footer">
-        <div class="user-info">
-          <div class="user-name">{{ authStore.usuario?.nombre || 'Administrador' }}</div>
-          <div class="user-role">{{ authStore.usuario?.rol || 'ADMIN' }}</div>
+        <div v-if="authStore.usuario" class="user-info">
+          <div class="user-name">{{ authStore.usuario.nombre }}</div>
+          <div class="user-role">{{ authStore.usuario.rol }}</div>
         </div>
         <button class="btn btn-outline btn-sm" style="width: 100%" @click="cerrarSesion">
           Cerrar Sesión
