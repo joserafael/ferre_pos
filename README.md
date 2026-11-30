@@ -1,272 +1,319 @@
-# FerrePOS - Sistema POS, Inventario Fraccionado y Facturación Bimonetaria (USD / VES)
+# FerrePOS — Sistema PDV, Estoque Fracionado e Faturamento Bimonetário (USD / VES)
 
-Sistema integral de Punto de Venta (POS), control de inventario con soporte de unidades fraccionadas y facturación bimonetaria (Dólares USD y Bolívares VES) diseñado para ferreterías en Venezuela. El proyecto implementa una arquitectura desacoplada conformada por un Backend RESTful API en CodeIgniter 4, base de datos relacional en MySQL 8.0 y un Frontend SPA en Vue 3, todo orquestado mediante Docker Compose.
+Sistema completo de Ponto de Venda (PDV / POS), controle de estoque com suporte a unidades fracionadas e faturamento bimonetário (Dólares **USD** e Bolívares **VES**) desenvolvido para lojas de ferragens e materiais de construção. O projeto adota uma arquitetura desacoplada composta por uma API RESTful em **CodeIgniter 4 (PHP 8.6)**, banco de dados relacional **MySQL 8.0**, cache e controle de concorrência em **Redis** e um Frontend SPA em **Vue 3**, totalmente orquestrados com **Docker Compose** (desenvolvimento e produção via Coolify).
 
-> Para consultar la guía detallada de operación paso a paso (cobro bimonetario, inventario fraccionado, arqueos y kardex), revise el [Manual de Usuario](file:///Users/joserafaelcamejo/Codigos/ferre_pos/docs/MANUAL_DE_USUARIO.md).
+> Para consultar o guia operacional passo a passo (cobrança bimonetária, estoque fracionado, fechamento de caixa e kardex), acesse o [Manual do Usuário](./docs/MANUAL_DE_USUARIO.md).
 
-## Arquitectura y Stack Tecnológico
+---
 
-1. **Separación Estricta**:
-   - Backend y Frontend operan de forma independiente comunicándose exclusivamente mediante JSON sobre HTTP REST.
-2. **Backend (`ferre_pos_api` - CodeIgniter 4 / PHP 8.6.0-FPM)**:
-   - Controladores RESTful basados en `ResourceController` y `ResponseTrait`.
-   - Autenticación stateless mediante tokens JWT (HS256) a través de filtro dedicado (`JwtAuthFilter`) y soporte CORS (`CorsFilter`).
-   - Estandarización de respuestas JSON con la estructura `{"status": 200, "error": null, "messages": "...", "data": {...}}`.
-   - Gestión de esquema y datos iniciales mediante Migraciones y Seeders de CodeIgniter 4.
-3. **Base de Datos (MySQL 8.0 / InnoDB)**:
-   - Prohibición estricta de tipos `FLOAT` o `DOUBLE` para evitar errores de redondeo.
-   - Montos monetarios (`costo_usd`, `precio_venta_usd`, subtotales, impuestos y totales): `DECIMAL(14,2)`.
-   - Tasas de cambio (`tasa_ves`, `tasa_aplicada`): `DECIMAL(12,4)`.
-   - Cantidades e inventario (`stock_actual`, `stock_minimo`, `factor_conversion`, `cantidad`): `DECIMAL(12,3)` para soportar ventas fraccionadas (metros, kilogramos, litros).
-   - Transacciones ACID (`$db->transStart()` / `$db->transComplete()`) con bloqueo pesimista (`FOR UPDATE`) en operaciones de inventario, compras, ajustes y ventas.
-4. **Caché en Memoria, Concurrencia y Seguridad (Redis 6+)**:
-   - Manejador de caché primario en CodeIgniter 4 (`ext-redis`) centralizado en `RedisService`.
-   - Caché sub-milisegundo para la tasa activa, categorías, unidades, métodos de pago y páginas del catálogo de productos, con invalidación automática al modificar inventario o tasas.
-   - Reservas temporales de stock multi-caja y cerrojos atómicos distribuidos (Mutex `SET NX EX` + scripts Lua) durante el checkout de ventas.
-   - Control de tráfico mediante `RateLimitFilter` (15 req/min en login, 180 req/min en API) y lista negra (Blacklist) de tokens JWT para logout y revocación inmediata de sesiones.
-5. **Frontend (`ferre_pos_web` - Vue 3 + Vite)**:
-   - Vue 3 con Composition API (`<script setup>`), Pinia (`auth`, `tasa`, `pos`, `caja`), Vue Router y Axios.
-   - Buscador **Autocomplete** en tiempo real en el POS (con soporte de teclado y lector de código de barras), paginación de servidor en todas las tablas (`PaginationBar`) y selector inteligente de productos (`ProductAutocomplete`).
-   - Visualización simultánea de precios, subtotales, impuestos, pagos mixtos y vueltos en USD y VES calculados en tiempo real según la tasa de cambio activa.
+## Arquitetura e Stack Tecnológica
 
-## Reglas de Negocio Principales
+1. **Separação Estrita (Desacoplada)**:
+   - Backend e Frontend operam de forma independente, comunicando-se exclusivamente via JSON sobre HTTP REST (`/api`).
+2. **Backend (`ferre_pos_api` — CodeIgniter 4.7 / PHP 8.6-FPM)**:
+   - Controladores RESTful baseados em `ResourceController` e `ResponseTrait`.
+   - Autenticação stateless via tokens **JWT (HS256)** com filtro dedicado (`JwtAuthFilter`) e suporte a CORS (`CorsFilter`).
+   - Padronização das respostas JSON no formato `{"status": 200, "error": null, "messages": "...", "data": {...}}`.
+   - Versionamento de esquema e carga inicial por meio de Migrations e Seeders do CodeIgniter 4.
+3. **Banco de Dados (MySQL 8.0 / InnoDB)**:
+   - Uso estrito de precisão exata (sem `FLOAT` ou `DOUBLE`) para evitar erros de arredondamento:
+     - Valores monetários (`costo_usd`, `precio_venta_usd`, subtotais, impostos e totais): `DECIMAL(14,2)`.
+     - Taxas de câmbio (`tasa_ves`, `tasa_aplicada`): `DECIMAL(12,4)`.
+     - Quantidades e estoque (`stock_actual`, `stock_minimo`, `factor_conversion`, `cantidad`): `DECIMAL(12,3)` para vendas fracionadas (metros, quilos, litros).
+   - Transações ACID (`$db->transStart()` / `$db->transComplete()`) com bloqueio pessimista (`FOR UPDATE`) em compras, ajustes e vendas.
+4. **Cache em Memória, Concorrência e Segurança (Redis + Predis)**:
+   - Cliente Redis dual centralizado em `RedisService`: utiliza `phpredis` quando disponível e alterna automaticamente para **`predis/predis`** (PHP puro, 100% compatível com PHP 8.6 em produção).
+   - Cache de baixa latência para taxa de câmbio ativa, categorias, unidades, métodos de pagamento e páginas do catálogo de produtos, com invalidação automática ao alterar estoque ou taxas.
+   - Reservas temporárias de estoque multi-caixa e travas atômicas distribuídas (Mutex `SET NX EX` + scripts Lua) durante o checkout.
+   - Controle de tráfego com `RateLimitFilter` (15 req/min no login, 180 req/min na API) e lista negra (*Blacklist*) de tokens JWT para logout e revogação imediata de sessões.
+5. **Frontend (`ferre_pos_web` — Vue 3 + Vite + Pinia)**:
+   - Vue 3 com Composition API (`<script setup>`), Pinia (`auth`, `tasa`, `pos`, `caja`), Vue Router e Axios.
+   - Busca **Autocomplete** em tempo real no PDV (com suporte a teclado e leitor de código de barras), paginação no servidor (`PaginationBar`) e seletor inteligente de produtos (`ProductAutocomplete`).
+   - Exibição simultânea de preços, subtotais, impostos, pagamentos mistos e trocos em USD e VES calculados em tempo real conforme a taxa ativa.
 
-### 1. Gestión Bimonetaria (USD / VES)
-- **Moneda ancla**: Dólar estadounidense (USD).
-- Las compras o entradas de inventario pueden registrarse en USD o en VES, almacenando siempre el costo convertido a USD y congelando la tasa de cambio aplicada en el documento.
-- El precio en Bolívares se calcula dinámicamente (`precio_venta_usd * tasa_activa`) en el POS, y cada factura emitida congela los montos en ambas monedas junto con el `tasa_cambio_id` y la `tasa_aplicada` del momento exacto de la transacción.
+---
 
-### 2. Categorías, Unidades de Medida y Factor de Conversión
-- Catálogo de categorías de ferretería (Electricidad, Plomería, Tornillería y Fijación, Construcción, Herramientas, Pinturas y Químicos).
-- Catálogo de unidades de medida (`UND`, `M`, `KG`, `L`, `CAJA`, `ROLLO`) con el indicador booleano `permite_decimales`.
-- Soporte de `factor_conversion` en productos para transformar automáticamente las unidades de compra a unidades de venta al registrar facturas de proveedor (por ejemplo, compra de 1 `ROLLO` equivalente a `100.000 M` para la venta al detal por metro).
+## Principais Regras de Negócio
 
-### 3. Kardex Inmutable
-- Ninguna existencia en `productos.stock_actual` se modifica directamente sin generar un registro auditable en la tabla `movimientos_inventario`.
-- Tipos de movimiento soportados:
+### 1. Gestão Bimonetária (USD / VES)
+- **Moeda âncora:** Dólar americano (USD).
+- Entradas de estoque / compras podem ser lançadas em USD ou VES, sempre convertendo o custo para USD e congelando a taxa aplicada no documento.
+- O preço em Bolívares é calculado dinamicamente (`precio_venta_usd * tasa_activa`) no PDV, e cada venda emitida congela os valores nas duas moedas junto com `tasa_cambio_id` e `tasa_aplicada` do momento da transação.
+
+### 2. Categorias, Unidades de Medida e Fator de Conversão
+- Catálogo de categorias de ferragem (Elétrica, Hidráulica, Parafusos e Fixação, Construção, Ferramentas, Tintas e Químicos).
+- Unidades de medida (`UND`, `M`, `KG`, `L`, `CAJA`, `ROLLO`) com indicador booleano `permite_decimales`.
+- Suporte a `factor_conversion` nos produtos para converter automaticamente unidades de compra em unidades de venda ao registrar notas de fornecedores (ex.: compra de `1 ROLLO` equivalente a `100.000 M` para venda fracionada no varejo por metro).
+
+### 3. Kardex Imutável
+- Nenhuma alteração em `productos.stock_actual` ocorre sem gerar um registro auditável em `movimientos_inventario`.
+- Tipos de movimentação suportados:
   - `ENTRADA_COMPRA`
   - `SALIDA_VENTA`
   - `ANULACION_VENTA`
   - `AJUSTE_POSITIVO`
   - `AJUSTE_NEGATIVO`
 
-### 4. Facturación y Multipago Mixto (`venta_pagos`)
-- Métodos de pago preconfigurados:
-  - `EFECTIVO_VES` (VES - sin referencia obligatoria)
-  - `EFECTIVO_USD` (USD - sin referencia obligatoria)
-  - `PUNTO_DEBITO` (VES - requiere referencia/lote)
-  - `PUNTO_CREDITO` (VES - requiere referencia/lote)
-  - `BINANCE` (USD - requiere referencia/Order ID)
-  - `ZELLE` (USD - requiere referencia)
-  - `PAGO_MOVIL` (VES - requiere referencia)
-- Una misma factura admite múltiples pagos combinando USD y VES, calculando el monto equivalente en USD de cada abono y registrando el vuelto entregado en USD y/o VES.
+### 4. Faturamento e Pagamento Misto (`venta_pagos`)
+- Métodos de pagamento pré-configurados:
+  - `EFECTIVO_VES` (VES — sem referência obrigatória)
+  - `EFECTIVO_USD` (USD — sem referência obrigatória)
+  - `PUNTO_DEBITO` (VES — exige referência/lote)
+  - `PUNTO_CREDITO` (VES — exige referência/lote)
+  - `BINANCE` (USD — exige referência/Order ID)
+  - `ZELLE` (USD — exige referência)
+  - `PAGO_MOVIL` (VES — exige referência)
+- Uma mesma venda aceita múltiplos pagamentos combinando USD e VES, calculando o equivalente em USD de cada parcela e registrando o troco entregue em USD e/ou VES.
 
-### 5. Apertura, Arqueo y Cierre de Caja Bimonetario (`caja_sesiones`)
-- Todo operador debe abrir su turno de caja (registrando su fondo inicial en efectivo USD y VES) antes de poder emitir facturas en el POS.
-- Durante el turno se calcula en vivo el efectivo esperado en gaveta (`Fondo Inicial + Ventas en Efectivo - Vueltos entregados`) y el desglose por cada método de pago.
-- Al finalizar el turno, el cajero registra el conteo físico en USD y Bs. para generar el comprobante de arqueo y auditar cualquier sobrante o faltante.
-
-## Capturas de Pantalla e Interfaz del Sistema
-
-### 1. Punto de Venta (POS) Bimonetario
-Interfaz ágil de caja y mostrador diseñada para ventas rápidas con doble visualización de precios (USD y VES) calculados en tiempo real según la tasa activa. Incluye botones de fraccionamiento rápido para artículos vendidos por metro o kilogramo (`+0.25`, `+0.50`, `+2.50`), filtrado por categorías y ticket de venta interactivo.
-
-![Punto de Venta (POS) Bimonetario](./imagenes/2.png)
+### 5. Abertura, Conferência e Fechamento de Caixa Bimonetário (`caja_sesiones`)
+- Todo operador precisa abrir o turno de caixa (informando fundo de troco inicial em USD e VES) antes de emitir vendas no PDV.
+- Durante o turno, o sistema calcula em tempo real o dinheiro esperado em gaveta (`Fundo Inicial + Vendas em Dinheiro - Trocos`) e o resumo por forma de pagamento.
+- No encerramento do turno, o operador informa a contagem física em USD e VES para gerar o comprovante de fechamento e auditar sobras ou faltas.
 
 ---
 
-### 2. Cobro Multipago Mixto (USD / VES) y Vueltos
-Modal de liquidación que congela la tasa de cambio de la factura. Permite combinar múltiples métodos de pago (Efectivo USD/VES, Punto Débito, Punto Crédito, Pago Móvil, Zelle, Binance) en una sola transacción, calculando equivalencias en dólares y saldos de vuelto o excedente en tiempo real.
+## Capturas de Tela
 
-![Cobro Multipago Mixto](./imagenes/3.png)
+### 1. Ponto de Venda (PDV) Bimonetário
+Interface ágil de balcão com exibição simultânea de preços em USD e VES conforme a taxa ativa, atalhos de fracionamento rápido (`+0.25`, `+0.50`, `+2.50`), filtro por categorias e cupom interativo.
 
----
-
-### 3. Dashboard Operativo Bimonetario
-Panel de control con métricas en tiempo real: ventas del día en USD y VES, facturación acumulada, valorización total del inventario al costo, tasa de cambio BCV aplicada, recaudación desglosada por método de pago y panel de alertas de productos en stock mínimo.
-
-![Dashboard Operativo Bimonetario](./imagenes/5.png)
+![Ponto de Venda (PDV) Bimonetário](./imagenes/2.png)
 
 ---
 
-### 4. Actualización y Registro Histórico de Tasa de Cambio
-Ventana de control de la Tasa Oficial BCV activa que rige todo el sistema. Mantiene un registro histórico auditable de cada tasa fijada con fecha, hora exacta y el usuario que realizó la actualización.
+### 2. Cobrança com Pagamento Misto (USD / VES) e Troco
+Modal de finalização que congela a taxa de câmbio da venda e permite combinar diferentes meios de pagamento na mesma operação, calculando equivalências e troco em tempo real.
 
-![Actualización de Tasa de Cambio](./imagenes/1.png)
+![Cobrança com Pagamento Misto](./imagenes/3.png)
 
 ---
 
-### 5. Kardex Inmutable y Trazabilidad de Inventario
-Consulta detallada de todos los movimientos de stock (`ENTRADA_COMPRA`, `SALIDA_VENTA`, ajustes) con precisión de 3 decimales para unidades fraccionadas (metros, litros, kilos), balance anterior vs. resultante, costos unitarios bimonetarios y vinculación con documentos o facturas.
+### 3. Dashboard Operacional Bimonetário
+Painel com indicadores em tempo real: vendas do dia em USD e VES, faturamento acumulado, valorização do estoque a preço de custo, taxa BCV vigente, receita por forma de pagamento e alertas de estoque mínimo.
 
-![Kardex de Inventario](./imagenes/4.png)
+![Dashboard Operacional Bimonetário](./imagenes/5.png)
 
-## Estructura del Proyecto
+---
+
+### 4. Atualização e Histórico da Taxa de Câmbio
+Controle da taxa oficial BCV ativa em todo o sistema, mantendo histórico auditável com data, hora exata e usuário responsável por cada atualização.
+
+![Atualização da Taxa de Câmbio](./imagenes/1.png)
+
+---
+
+### 5. Kardex Imutável e Rastreabilidade de Estoque
+Consulta completa de todas as movimentações de estoque com precisão de 3 casas decimais, saldo anterior vs. resultante, custos unitários bimonetários e vínculo com documentos/vendas.
+
+![Kardex de Estoque](./imagenes/4.png)
+
+---
+
+## Estrutura do Projeto
 
 ```text
 ferre_pos/
-├── docs/                       # Documentación operativa, manuales y colección API
-│   ├── FerrePOS_API.postman_collection.json # Colección oficial Postman v2.1
+├── docs/                                    # Documentação operacional, manuais e coleção Postman
+│   ├── FerrePOS_API.postman_collection.json # Coleção oficial Postman v2.1
 │   └── MANUAL_DE_USUARIO.md
 ├── docker/
 │   └── nginx/
-│       └── default.conf        # Configuración de Nginx para el Backend API
-├── ferre_pos_api/              # Backend RESTful API en CodeIgniter 4
+│       ├── default.conf                     # Nginx para ambiente de desenvolvimento
+│       └── prod.conf                        # Nginx de produção (Vue SPA em / + FastCGI /api)
+├── ferre_pos_api/                           # Backend RESTful API em CodeIgniter 4
 │   ├── app/
-│   │   ├── Controllers/Api/    # Auth, Caja, Cajero, Catalogo, Categoria, Cliente, Dashboard, Inventario, Pos, Producto, TasaCambio, Venta
+│   │   ├── Controllers/Api/                 # Auth, Caja, Cajero, Catalogo, Categoria, Cliente, Dashboard, Inventario, Pos, Producto, TasaCambio, Venta
 │   │   ├── Database/
-│   │   │   ├── Migrations/     # Esquema completo MySQL 8 InnoDB (incluye clientes y caja_sesiones)
-│   │   │   └── Seeds/          # Datos iniciales (InitialFerrePosSeeder)
-│   │   ├── Filters/            # Filtros JWT (con blacklist Redis), CORS y RateLimitFilter
-│   │   ├── Libraries/          # JwtLib (HS256) y RedisService
-│   │   └── Models/             # Modelos de datos y paginación
-│   └── .env                    # Variables de entorno del Backend
-├── ferre_pos_web/              # Frontend SPA en Vue 3 + Vite + Pinia
+│   │   │   ├── Migrations/                  # Esquema completo MySQL 8 InnoDB
+│   │   │   └── Seeds/                       # Carga inicial (InitialFerrePosSeeder)
+│   │   ├── Filters/                         # JwtAuthFilter (blacklist Redis), CorsFilter e RateLimitFilter
+│   │   ├── Libraries/                       # JwtLib (HS256) e RedisService (phpredis + Predis)
+│   │   └── Models/                          # Modelos de dados e paginação
+│   └── composer.json                        # Dependências PHP (CodeIgniter 4 + predis/predis)
+├── ferre_pos_web/                           # Frontend SPA em Vue 3 + Vite + Pinia
 │   ├── src/
-│   │   ├── components/         # Componentes reutilizables (PaginationBar, ProductAutocomplete)
-│   │   ├── layouts/            # Layout principal con barra superior de tasa BCV activa
-│   │   ├── router/             # Rutas protegidas de la aplicación
-│   │   ├── services/           # Cliente HTTP Axios con interceptores JWT
-│   │   ├── stores/             # Stores de Pinia (auth, tasa, pos, caja)
-│   │   └── views/              # PosView, CajaView, ProductosView, CategoriasView, InventarioView, VentasView, CajerosView, DashboardView
-│   └── vite.config.js          # Configuración de Vite y proxy hacia el API
-├── Dockerfile.php              # Imagen PHP 8.6.0-FPM con extensiones mysqli, pdo_mysql, redis, intl, bcmath, gd
-├── Dockerfile.web              # Imagen Node 20 Alpine para el servidor de desarrollo de Vue 3
-└── docker-compose.yml          # Orquestación completa de contenedores
+│   │   ├── components/                      # Componentes reutilizáveis (PaginationBar, ProductAutocomplete)
+│   │   ├── layouts/                         # Layout principal com barra superior de taxa ativa
+│   │   ├── router/                          # Rotas protegidas da aplicação
+│   │   ├── services/                        # Cliente HTTP Axios com interceptores JWT
+│   │   ├── stores/                          # Stores Pinia (auth, tasa, pos, caja)
+│   │   └── views/                           # Login, Pos, Caja, Productos, Categorias, Inventario, Ventas, Cajeros, Dashboard
+│   └── vite.config.js                       # Configuração do Vite e proxy de desenvolvimento
+├── Dockerfile.php                           # Imagem PHP-FPM para desenvolvimento
+├── Dockerfile.php.prod                      # Imagem PHP 8.6-FPM otimizada para produção (Composer --no-dev + migração automática)
+├── Dockerfile.web                           # Imagem Node 20 Alpine para desenvolvimento (Vite dev server)
+├── Dockerfile.web.prod                      # Build multi-stage (Node 20 build + Nginx Alpine estático)
+├── docker-compose.yml                       # Orquestração de desenvolvimento local
+└── docker-compose.prod.yml                  # Orquestração de produção (pronta para Coolify)
 ```
 
-## Esquema de Base de Datos
+---
 
-El esquema relacional en `ferre_pos_db` está compuesto por las siguientes tablas:
+## Esquema do Banco de Dados
 
-- `usuarios`: Operadores del sistema con roles `ADMIN` y `CAJERO`.
-- `tasas_cambio`: Historial de tasas USD/VES con indicador de tasa `activa`.
-- `categorias`: Clasificación del catálogo de productos.
-- `unidades_medida`: Unidades enteras y fraccionadas (`permite_decimales`).
-- `metodos_pago`: Formas de cobro en `USD` y `VES` y exigencia de número de referencia.
-- `productos`: Catálogo con `unidad_compra_id`, `unidad_venta_id`, `factor_conversion`, costos/precios en USD, alícuota de IVA y stock fraccionado.
-- `clientes`: Registro de clientes por Cédula/RIF con datos opcionales de contacto.
-- `caja_sesiones`: Turnos de apertura y cierre de caja, fondos iniciales, efectivo esperado, conteo físico y diferencias de arqueo.
-- `entradas_inventario` y `entrada_detalles`: Cabecera y renglones de compras a proveedores en USD o VES.
-- `movimientos_inventario`: Kardex inmutable con saldo anterior, cantidad, saldo resultante y costos unitarios en ambas monedas.
-- `ventas`, `venta_detalles` y `venta_pagos`: Facturas emitidas (vinculadas a `caja_sesion_id`), detalle de artículos vendidos y desglose de pagos mixtos recibidos.
+O banco relacional `ferre_pos_db` é composto pelas seguintes tabelas:
 
-## Ejecución con Docker
+- `usuarios`: Operadores do sistema com perfis `ADMIN` e `CAJERO`.
+- `tasas_cambio`: Histórico de taxas USD/VES com indicador de taxa `activa`.
+- `categorias`: Classificação do catálogo de produtos.
+- `unidades_medida`: Unidades inteiras e fracionadas (`permite_decimales`).
+- `metodos_pago`: Formas de pagamento em `USD` e `VES` e exigência de código de referência.
+- `productos`: Catálogo com `unidad_compra_id`, `unidad_venta_id`, `factor_conversion`, custos/preços em USD, alíquota de IVA e estoque fracionado.
+- `clientes`: Cadastro de clientes por documento (Cédula/RIF) e contato opcional.
+- `caja_sesiones`: Turnos de abertura e fechamento de caixa, fundos iniciais, dinheiro esperado, contagem física e diferenças.
+- `entradas_inventario` e `entrada_detalles`: Cabeçalho e itens de compras de fornecedores em USD ou VES.
+- `movimientos_inventario`: Kardex imutável com saldo anterior, quantidade, saldo resultante e custos unitários nas duas moedas.
+- `ventas`, `venta_detalles` e `venta_pagos`: Notas/vendas emitidas (vinculadas a `caja_sesion_id`), itens vendidos e detalhamento dos pagamentos mistos.
 
-### Requisitos Previos
+---
+
+## Execução Local (Desenvolvimento com Docker)
+
+### Pré-requisitos
 - Docker
 - Docker Compose
 
-### 1. Construir y levantar los contenedores
-Desde la raíz del proyecto, ejecute:
+### 1. Subir os contêineres
+Na raiz do projeto, execute:
 
 ```bash
 docker compose up -d --build
 ```
 
-### 2. Ejecutar migraciones y datos semilla (primera vez)
-Si la base de datos está vacía, inicialice las tablas y los catálogos base ejecutando:
-
+### 2. Executar migrations e seeder inicial (primeira vez)
 ```bash
 docker exec ferre_pos_app php spark migrate --all
 docker exec ferre_pos_app php spark db:seed InitialFerrePosSeeder
 ```
 
-### 3. Servicios y Puertos Disponibles
+### 3. Serviços e Portas (Desenvolvimento)
 
-| Servicio | Contenedor | URL / Puerto en Host | Descripción |
+| Serviço | Contêiner | URL / Porta no Host | Descrição |
 | :--- | :--- | :--- | :--- |
-| Frontend SPA (Vue 3) | `ferre_pos_web` | `http://localhost:5173` | Interfaz gráfica de usuario (POS y Administración) |
-| Backend API (Nginx + PHP) | `ferre_pos_nginx` / `ferre_pos_app` | `http://localhost:8080/api` | API RESTful en CodeIgniter 4 |
-| MySQL 8.0 | `ferre_pos_mysql` | `127.0.0.1:33061` | Base de datos `ferre_pos_db` (usuario: `user` / clave: `password`) |
-| Redis | `ferre_pos_redis` | `127.0.0.1:63791` | Motor de caché en memoria |
-| Redis Commander | `ferre_pos_redis_commander` | `http://localhost:8081` | Interfaz web para inspeccionar Redis |
-| MailHog | `ferre_pos_mailhog` | `http://localhost:8025` | Interfaz web de pruebas de correo (SMTP en puerto `1025`) |
+| Frontend SPA (Vue 3) | `ferre_pos_web` | `http://localhost:5173` | Interface web (PDV e Administração) |
+| Backend API (Nginx + PHP) | `ferre_pos_nginx` / `ferre_pos_app` | `http://localhost:8080/api` | API RESTful em CodeIgniter 4 |
+| MySQL 8.0 | `ferre_pos_mysql` | `127.0.0.1:33061` | Banco `ferre_pos_db` (usuário: `user` / senha: `password`) |
+| Redis | `ferre_pos_redis` | `127.0.0.1:63791` | Cache em memória, locks e blacklist JWT |
+| Redis Commander | `ferre_pos_redis_commander` | `http://localhost:8081` | Interface web para inspecionar o Redis |
+| MailHog | `ferre_pos_mailhog` | `http://localhost:8025` | Interface web de testes de e-mail (SMTP na porta `1025`) |
 
-## Credenciales de Prueba
+### Credenciais Iniciais do Seeder (Ambiente Local)
+Após rodar `InitialFerrePosSeeder`:
+- **Administrador:** `admin` / `admin123`
+- **Caixa:** `cajero` / `cajero123`
 
-Una vez ejecutado el seeder `InitialFerrePosSeeder`, puede iniciar sesión en `http://localhost:5173` con cualquiera de las siguientes cuentas:
+> **Atenção:** Em produção, altere imediatamente as senhas padrão após o primeiro acesso.
 
-- **Administrador**:
-  - Usuario: `admin`
-  - Contraseña: `admin123`
-- **Cajero**:
-  - Usuario: `cajero`
-  - Contraseña: `cajero123`
+---
 
-## Endpoints Principales de la API (`/api`)
+## Deploy em Produção (Docker Compose + Coolify)
 
-> Se incluye una colección lista para importar en [docs/FerrePOS_API.postman_collection.json](file:///Users/joserafaelcamejo/Codigos/ferre_pos/docs/FerrePOS_API.postman_collection.json) con todos los endpoints clasificados por carpetas, variables de entorno y captura automática de token JWT tras el login.
+O projeto conta com uma configuração dedicada de produção ([docker-compose.prod.yml](./docker-compose.prod.yml)) projetada para deploy automático a partir do GitHub via **Coolify** (com HTTPS automático via Traefik / Let's Encrypt):
 
-- `POST /api/auth/login` | `GET /api/auth/me` | `POST /api/auth/logout`: Autenticación JWT, consulta de sesión y revocación inmediata en blacklist Redis.
-- `GET /api/caja/actual` | `POST /api/caja/abrir` | `POST /api/caja/cerrar` | `GET /api/caja/historial` | `GET /api/caja/{id}`: Gestión completa de apertura, arqueo bimonetario y cierre de caja.
-- `POST /api/pos/reservar-stock` | `POST /api/pos/liberar-stock` | `GET /api/pos/stock-disponible/{id}`: Reservas temporales y disponibilidad en tiempo real multi-caja en Redis.
-- `GET /api/dashboard`: Resumen de indicadores (ventas del día en USD/VES, alertas de stock bajo, tasa actual y últimas facturas).
-- `GET /api/tasas/activa`: Consulta pública de la tasa de cambio vigente (cacheada en Redis).
-- `GET /api/tasas` | `POST /api/tasas`: Historial y publicación de nueva tasa de cambio USD/VES.
-- `GET /api/categorias` | `POST /api/categorias` | `PUT /api/categorias/{id}` | `DELETE /api/categorias/{id}`: CRUD de categorías (soporta `?page=&per_page=&q=`).
+- **Arquitetura de domínio único (sem CORS):** o serviço `web` ([Dockerfile.web.prod](./Dockerfile.web.prod) + [docker/nginx/prod.conf](./docker/nginx/prod.conf)) serve o build estático do Vue 3 em `/` e encaminha `/api` diretamente via FastCGI para o contêiner `app` (PHP 8.6-FPM).
+- **Migrations automáticas:** o contêiner `app` ([Dockerfile.php.prod](./Dockerfile.php.prod)) aguarda o healthcheck do MySQL e do Redis e executa `php spark migrate --all` ao iniciar.
+- **Persistência:** volumes dedicados para MySQL (`mysql_data`), Redis (`redis_data`), uploads (`api_uploads`) e logs (`api_logs`).
+
+### Variáveis de Ambiente Necessárias (Coolify)
+
+```env
+APP_BASE_URL=https://pos.seudominio.com/
+MYSQL_DATABASE=ferre_pos_db
+MYSQL_USER=ferre_user
+MYSQL_PASSWORD=sua_senha_segura_mysql
+MYSQL_ROOT_PASSWORD=sua_senha_segura_root
+JWT_SECRET=sua_chave_jwt_aleatoria_com_pelo_menos_32_caracteres
+JWT_TTL=86400
+```
+
+### Passo a passo resumido no Coolify
+1. Crie um novo recurso **Docker Compose** apontando para este repositório (branch `main`) e defina **Docker Compose Location** como `/docker-compose.prod.yml`.
+2. Associe o domínio público (ex.: `https://pos.seudominio.com`) apenas ao serviço **`web`**.
+3. Preencha as variáveis de ambiente acima na aba **Environment Variables** e clique em **Deploy**.
+4. *(Opcional)* Para deploy contínuo a cada `git push`, configure o Webhook do GitHub (ou conecte uma GitHub App no Coolify).
+
+---
+
+## Principais Endpoints da API (`/api`)
+
+> Uma coleção completa pronta para importar está disponível em [docs/FerrePOS_API.postman_collection.json](./docs/FerrePOS_API.postman_collection.json), organizada por pastas e com captura automática do token JWT após o login.
+
+- `POST /api/auth/login` | `GET /api/auth/me` | `POST /api/auth/logout`: Autenticação JWT, consulta da sessão e revogação imediata na blacklist do Redis.
+- `GET /api/caja/actual` | `POST /api/caja/abrir` | `POST /api/caja/cerrar` | `GET /api/caja/historial` | `GET /api/caja/{id}`: Gestão completa de abertura, conferência bimonetária e fechamento de caixa.
+- `POST /api/pos/reservar-stock` | `POST /api/pos/liberar-stock` | `GET /api/pos/stock-disponible/{id}`: Reservas temporárias e disponibilidade em tempo real multi-caixa no Redis.
+- `GET /api/dashboard`: Resumo de indicadores (vendas do dia em USD/VES, alertas de estoque baixo, taxa atual e últimas vendas).
+- `GET /api/tasas/activa`: Consulta pública da taxa de câmbio vigente (em cache no Redis).
+- `GET /api/tasas` | `POST /api/tasas`: Histórico e cadastro de nova taxa de câmbio USD/VES.
+- `GET /api/categorias` | `POST /api/categorias` | `PUT /api/categorias/{id}` | `DELETE /api/categorias/{id}`: CRUD de categorias (`?page=&per_page=&q=`).
 - `GET /api/unidades-medida` | `POST /api/unidades-medida`: Catálogo de unidades de medida.
-- `GET /api/metodos-pago`: Catálogo de métodos de pago activos.
-- `GET /api/productos` | `GET /api/productos/{id}` | `POST /api/productos` | `PUT /api/productos/{id}` | `DELETE /api/productos/{id}`: Gestión de productos con paginación y caché por página en Redis (`?page=&per_page=&q=&categoria_id=`).
-- `GET /api/inventario/entradas` | `GET /api/inventario/entradas/{id}` | `POST /api/inventario/entradas`: Registro y consulta paginada de compras a proveedores con conversión de unidades.
-- `POST /api/inventario/ajustes`: Ajustes positivos y negativos de inventario.
-- `GET /api/inventario/kardex`: Consulta paginada del Kardex inmutable con filtros por producto, tipo y búsqueda (`?page=&per_page=&q=`).
-- `GET /api/ventas` | `GET /api/ventas/{id}` | `POST /api/ventas` | `POST /api/ventas/{id}/anular`: Emisión de facturas POS bimonetarias con multipago, bloqueo distribuido Redis y anulación con reverso automático en Kardex.
-- `GET /api/cajeros` | `POST /api/cajeros` | `PUT /api/cajeros/{id}` | `GET /api/cajeros/{id}/ventas` | `POST /api/cajeros/{id}/revocar-sesiones`: Gestión de operadores, histórico y revocación masiva de sesiones JWT.
+- `GET /api/metodos-pago`: Catálogo de métodos de pagamento ativos.
+- `GET /api/productos` | `GET /api/productos/{id}` | `POST /api/productos` | `PUT /api/productos/{id}` | `DELETE /api/productos/{id}`: Gestão de produtos com paginação e cache por página no Redis (`?page=&per_page=&q=&categoria_id=`).
+- `GET /api/inventario/entradas` | `GET /api/inventario/entradas/{id}` | `POST /api/inventario/entradas`: Registro e consulta paginada de compras de fornecedores com conversão de unidades.
+- `POST /api/inventario/ajustes`: Ajustes positivos e negativos de estoque.
+- `GET /api/inventario/kardex`: Consulta paginada do Kardex imutável com filtros por produto, tipo e busca (`?page=&per_page=&q=`).
+- `GET /api/ventas` | `GET /api/ventas/{id}` | `POST /api/ventas` | `POST /api/ventas/{id}/anular`: Emissão de vendas bimonetárias com pagamento misto, trava distribuída no Redis e estorno automático no Kardex.
+- `GET /api/cajeros` | `POST /api/cajeros` | `PUT /api/cajeros/{id}` | `GET /api/cajeros/{id}/ventas` | `POST /api/cajeros/{id}/revocar-sesiones`: Gestão de operadores, histórico e revogação em massa de sessões JWT.
 
-## Comandos Útiles de Mantenimiento
+---
+
+## Comandos Úteis de Manutenção
 
 ```bash
-# Ver el estado de todos los contenedores
+# Ver o status de todos os contêineres
 docker compose ps
 
-# Consultar logs en tiempo real
+# Acompanhar logs em tempo real
 docker compose logs -f
 
-# Ejecutar comandos de CodeIgniter Spark dentro del contenedor PHP
+# Executar comandos Spark do CodeIgniter dentro do contêiner PHP
 docker exec ferre_pos_app php spark routes
 
-# Detener los contenedores conservando los datos de MySQL y Redis
+# Parar os contêineres mantendo os dados do MySQL e Redis
 docker compose down
 
-# Detener los contenedores y eliminar los volúmenes de datos
+# Parar os contêineres e remover os volumes de dados
 docker compose down -v
 ```
 
-## Pruebas Automatizadas (Testing)
+---
+
+## Testes Automatizados
 
 ### Backend (PHPUnit 10)
 ```bash
-# Ejecutar en Docker:
+# No Docker:
 docker exec -t ferre_pos_app ./vendor/bin/phpunit
 
-# O en local:
+# Ou localmente:
 cd ferre_pos_api && ./vendor/bin/phpunit
 ```
 
 ### Frontend (Vitest & Vue Test Utils)
 ```bash
-# Ejecutar en Docker:
+# No Docker:
 docker exec -t ferre_pos_web npm run test
 
-# O en local:
+# Ou localmente:
 cd ferre_pos_web && npm run test
 ```
 
-## Contribuciones
+---
 
-¡Las contribuciones son bienvenidas! Si deseas colaborar con mejoras, corrección de errores o nuevas funcionalidades:
+## Contribuições
 
-1. Haz un **Fork** del repositorio.
-2. Crea una rama para tu feature o corrección (`git checkout -b feature/nueva-funcionalidad`).
-3. Realiza tus cambios y confirma que las pruebas pasen (`phpunit` y `npm run test`).
-4. Haz commit de tus cambios (`git commit -m 'feat: agregar nueva funcionalidad'`).
-5. Haz push a la rama (`git push origin feature/nueva-funcionalidad`).
-6. Abre un **Pull Request**.
+Contribuições são bem-vindas! Para colaborar com melhorias, correções ou novas funcionalidades:
 
-Para cambios o sugerencias importantes, por favor abre primero un *issue* para discutir la propuesta.
+1. Faça um **Fork** do repositório.
+2. Crie uma branch para sua alteração (`git checkout -b feature/nova-funcionalidade`).
+3. Implemente suas mudanças e confirme que os testes passam (`phpunit` e `npm run test`).
+4. Faça commit das alterações (`git commit -m 'feat: adicionar nova funcionalidade'`).
+5. Envie para sua branch (`git push origin feature/nova-funcionalidade`).
+6. Abra um **Pull Request**.
 
-## Licencia
+Para mudanças maiores ou sugestões arquiteturais, abra primeiro uma *issue* para discussão.
 
-Este proyecto está bajo la Licencia MIT. Consulta el archivo [LICENSE](LICENSE) para más detalles.
+---
 
+## Licença
+
+Este projeto está sob a Licença MIT. Consulte o arquivo [LICENSE](./LICENSE) para mais detalhes.
