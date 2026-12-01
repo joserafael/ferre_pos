@@ -19,6 +19,14 @@ $routes->group('api', ['namespace' => 'App\Controllers\Api'], static function (R
     $routes->post('auth/login', 'AuthController::login');
     $routes->get('tasas/activa', 'TasaCambioController::activa');
 
+    // Catálogo público de solo lectura con precio final (IVA incluido) para presupuestos web
+    $routes->get('publico/productos', 'CatalogoPublicoController::productos');
+    $routes->get('publico/productos/(:num)', 'CatalogoPublicoController::producto/$1');
+    $routes->get('publico/categorias', 'CatalogoPublicoController::categorias');
+    $routes->get('publico/captcha', 'CatalogoPublicoController::captcha');
+    $routes->post('publico/presupuestos', 'CatalogoPublicoController::crearPresupuesto');
+    $routes->get('publico/presupuestos/(:segment)', 'CatalogoPublicoController::verPresupuesto/$1');
+
     // Endpoints accesibles para CAJERO y ADMIN (solo consulta para vender y registro de venta/cliente)
     $routes->group('', ['filter' => 'jwt'], static function (RouteCollection $routes) {
         $routes->get('auth/me', 'AuthController::me');

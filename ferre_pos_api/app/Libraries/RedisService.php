@@ -588,4 +588,143 @@ class RedisService
 
         return false;
     }
+
+    // =========================================================================
+    // CASO F: Presupuestos Públicos Temporales (TTL 24 horas)
+    // =========================================================================
+
+    public static function savePresupuesto(string $codigo, array $presupuesto, int $ttlSeconds = 86400): bool
+    {
+        $redis = self::getClient();
+        if (!$redis) {
+            return false;
+        }
+
+        $key = self::PREFIX . 'presupuesto:' . strtoupper(trim($codigo));
+
+        try {
+            return (bool) $redis->setex($key, $ttlSeconds, json_encode($presupuesto, JSON_UNESCAPED_UNICODE));
+        } catch (Throwable $e) {
+            self::log('error', "Redis savePresupuesto error ({$codigo}): " . $e->getMessage());
+            return false;
+        }
+    }
+
+    public static function getPresupuesto(string $codigo): ?array
+    {
+        $redis = self::getClient();
+        if (!$redis) {
+            return null;
+        }
+
+        $key = self::PREFIX . 'presupuesto:' . strtoupper(trim($codigo));
+
+        try {
+            $raw = $redis->get($key);
+            if ($raw === false || $raw === null) {
+                return null;
+            }
+
+            $decoded = json_decode($raw, true);
+            if (!is_array($decoded)) {
+                return null;
+            }
+
+            $ttl = (int) $redis->ttl($key);
+            $decoded['ttl_restante_segundos'] = $ttl > 0 ? $ttl : 0;
+
+            return $decoded;
+        } catch (Throwable $e) {
+            self::log('error', "Redis getPresupuesto error ({$codigo}): " . $e->getMessage());
+            return null;
+        }
+    }
+
+    // =========================================================================
+    // CASO G: CAPTCHA de Suma y Bloqueo Temporal por IP (1 hora)
+    // =========================================================================
+
+    public static function saveCaptcha(string $captchaId, int $answer, string $ip, int $ttlSeconds = 600): bool
+    {
+        $redis = self::getClient();
+        if (!$redis) {
+            return false;
+        }
+
+        $key = self::PREFIX . 'captcha:' . trim($captchaId);
+
+        try {
+            $payload = json_encode([
+                'answer' => $answer,
+                'ip'     => $ip,
+            ]);
+            return (bool) $redis->setex($key, $ttlSeconds, $payload);
+        } catch (Throwable $e) {
+            self::log('error', 'Redis saveCaptcha error: ' . $e->getMessage());
+            return false;
+        }
+    }
+
+    /**
+     * Valida y consume (un solo uso) un CAPTCHA almacenado en Redis.
+     */
+    public static function consumeCaptcha(string $captchaId): ?array
+    {
+        $redis = self::getClient();
+        if (!$redis) {
+            return null;
+        }
+
+        $key = self::PREFIX . 'captcha:' . trim($captchaId);
+
+        try {
+            $raw = $redis->get($key);
+            if ($raw === false || $raw === null) {
+                return null;
+            }
+            $redis->del($key);
+            $decoded = json_decode($raw, true);
+            return is_array($decoded) ? $decoded : null;
+        } catch (Throwable $e) {
+            self::log('error', 'Redis consumeCaptcha error: ' . $e->getMessage());
+            return null;
+        }
+    }
+
+    public static function blockIp(string $scope, string $ip, int $ttlSeconds = 3600): bool
+    {
+        $redis = self::getClient();
+        if (!$redis) {
+            return false;
+        }
+
+        $key = self::PREFIX . 'block:' . $scope . ':' . hash('sha256', $ip);
+
+        try {
+            return (bool) $redis->setex($key, $ttlSeconds, time());
+        } catch (Throwable $e) {
+            self::log('warning', 'Redis blockIp error: ' . $e->getMessage());
+            return false;
+        }
+    }
+
+    /**
+     * Retorna los segundos restantes de bloqueo para una IP (0 si no está bloqueada).
+     */
+    public static function getIpBlockRemaining(string $scope, string $ip): int
+    {
+        $redis = self::getClient();
+        if (!$redis) {
+            return 0;
+        }
+
+        $key = self::PREFIX . 'block:' . $scope . ':' . hash('sha256', $ip);
+
+        try {
+            $ttl = (int) $redis->ttl($key);
+            return $ttl > 0 ? $ttl : 0;
+        } catch (Throwable $e) {
+            return 0;
+        }
+    }
 }
