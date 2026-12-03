@@ -24,24 +24,17 @@ const cargandoDetalle = ref(false)
 const errorMsg = ref('')
 const exitoMsg = ref('')
 const ahoraMs = ref(Date.now())
+const cargadoEnMs = ref(Date.now())
 
 let debounceTimer = null
 let tickerInterval = null
 
-function parseFecha(fechaStr) {
-  if (!fechaStr) return null
-  const normalized = String(fechaStr).includes('T')
-    ? String(fechaStr)
-    : String(fechaStr).replace(' ', 'T')
-  const dt = new Date(normalized)
-  return Number.isNaN(dt.getTime()) ? null : dt
-}
-
 function segundosRestantesEnVivo(p) {
   if (!p || p.estado !== 'ACTIVO') return 0
-  const exp = parseFecha(p.expira_en)
-  if (!exp) return Number(p.tiempo_restante_segundos || 0)
-  return Math.max(0, Math.floor((exp.getTime() - ahoraMs.value) / 1000))
+  const base = Number(p.tiempo_restante_segundos ?? 0)
+  if (base <= 0) return 0
+  const transcurrido = Math.max(0, Math.floor((ahoraMs.value - cargadoEnMs.value) / 1000))
+  return Math.max(0, base - transcurrido)
 }
 
 function estadoEnVivo(p) {
@@ -68,9 +61,11 @@ function badgeClass(estado) {
   return 'badge-amber'
 }
 
-async function cargarPresupuestos() {
+async function cargarPresupuestos(limpiarError = true) {
   cargando.value = true
-  errorMsg.value = ''
+  if (limpiarError) {
+    errorMsg.value = ''
+  }
   try {
     const params = new URLSearchParams({
       page: String(paginaActual.value),
@@ -82,6 +77,8 @@ async function cargarPresupuestos() {
     const res = await api.get(`/presupuestos?${params.toString()}`)
     const data = res.data || {}
     presupuestos.value = data.items || []
+    cargadoEnMs.value = Date.now()
+    ahoraMs.value = cargadoEnMs.value
     if (data.resumen) {
       resumen.value = data.resumen
     }
@@ -154,15 +151,20 @@ async function enviarAFacturacion(presupuesto) {
   enviandoCodigo.value = presupuesto.codigo
   try {
     const res = await api.post(
-      `/presupuestos/${encodeURIComponent(presupuesto.codigo)}/preparar-facturacion`
+      `/presupuestos/${encodeURIComponent(presupuesto.codigo)}/preparar-facturacion`,
+      {}
     )
-    const { presupuesto: presData, items_pos: itemsPos, advertencias } = res.data
+    const { presupuesto: presData, items_pos: itemsPos, advertencias } = res.data || {}
+    if (!presData || !Array.isArray(itemsPos) || !itemsPos.length) {
+      throw new Error('No se recibieron productos válidos para cargar en el Punto de Venta.')
+    }
     posStore.cargarDesdePresupuesto(presData, itemsPos, advertencias || [])
     detallePresupuesto.value = null
     await router.push('/pos')
   } catch (e) {
-    errorMsg.value = e.message
-    await cargarPresupuestos()
+    const msg = e?.message || 'No se pudo enviar el presupuesto a facturación.'
+    await cargarPresupuestos(false)
+    errorMsg.value = msg
   } finally {
     enviandoCodigo.value = null
   }
@@ -363,6 +365,14 @@ onUnmounted(() => {
             </div>
           </div>
           <button class="btn btn-outline btn-sm" @click="detallePresupuesto = null">✕</button>
+        </div>
+
+        <div
+          v-if="errorMsg"
+          class="badge badge-danger"
+          style="width: 100%; padding: 0.65rem; margin-bottom: 0.9rem"
+        >
+          ⚠️ {{ errorMsg }}
         </div>
 
         <!-- Leyenda de estado del presupuesto -->
