@@ -153,6 +153,36 @@ describe('posStore', () => {
     expect(pos.clienteDocumento).toBe('')
     expect(pos.descuentoUsd).toBe(0)
     expect(pos.totalUsd).toBe(0)
+    expect(pos.presupuestoOrigen).toBeNull()
+  })
+
+  it('carga productos y metadatos desde un presupuesto web activo', () => {
+    const pos = usePosStore()
+    pos.cargarDesdePresupuesto(
+      {
+        id: 77,
+        codigo: 'AB12CD34',
+        cliente_nombre: 'Constructora La Bajadita',
+        nota: 'Retiro hoy en la tarde',
+        expira_en: '2026-12-04 10:00:00'
+      },
+      [
+        { producto: productoUnidad, cantidad_a_cargar: 2 },
+        { producto: productoFraccionado, cantidad_a_cargar: 4.5 }
+      ],
+      ['Cantidad ajustada en 1 producto']
+    )
+
+    expect(pos.presupuestoOrigen?.codigo).toBe('AB12CD34')
+    expect(pos.clienteNombre).toBe('Constructora La Bajadita')
+    expect(pos.presupuestoAdvertencias).toHaveLength(1)
+    expect(pos.items).toHaveLength(2)
+    expect(pos.items[0].cantidad).toBe(2)
+    expect(pos.items[1].cantidad).toBe(4.5)
+
+    pos.desvincularPresupuesto()
+    expect(pos.presupuestoOrigen).toBeNull()
+    expect(pos.presupuestoAdvertencias).toHaveLength(0)
   })
 })
 

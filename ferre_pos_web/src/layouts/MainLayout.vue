@@ -76,6 +76,9 @@ async function cerrarSesion() {
         </router-link>
 
         <template v-if="authStore.isAdmin">
+          <router-link to="/presupuestos" class="nav-link" active-class="active">
+            <span>📋</span> Presupuestos Web
+          </router-link>
           <router-link to="/dashboard" class="nav-link" active-class="active">
             <span>📊</span> Dashboard Bimonetario
           </router-link>

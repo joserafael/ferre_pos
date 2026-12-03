@@ -14,6 +14,8 @@ export const usePosStore = defineStore('pos', () => {
   const clienteDireccion = ref('')
   const clienteEstadoBusqueda = ref('') // '' | 'encontrado' | 'nuevo'
   const descuentoUsd = ref(0)
+  const presupuestoOrigen = ref(null) // { id, codigo, cliente_nombre, nota, expira_en }
+  const presupuestoAdvertencias = ref([])
 
   function setCliente(cliente) {
     if (!cliente) return
@@ -99,6 +101,38 @@ export const usePosStore = defineStore('pos', () => {
     items.value = []
     limpiarCliente()
     descuentoUsd.value = 0
+    presupuestoOrigen.value = null
+    presupuestoAdvertencias.value = []
+  }
+
+  function desvincularPresupuesto() {
+    presupuestoOrigen.value = null
+    presupuestoAdvertencias.value = []
+  }
+
+  function cargarDesdePresupuesto(presupuesto, itemsPos = [], advertencias = []) {
+    limpiarCarrito()
+    if (!presupuesto) return
+
+    presupuestoOrigen.value = {
+      id: presupuesto.id,
+      codigo: presupuesto.codigo,
+      cliente_nombre: presupuesto.cliente_nombre || null,
+      nota: presupuesto.nota || null,
+      expira_en: presupuesto.expira_en || null
+    }
+    presupuestoAdvertencias.value = Array.isArray(advertencias) ? [...advertencias] : []
+
+    if (presupuesto.cliente_nombre) {
+      clienteNombre.value = presupuesto.cliente_nombre
+    }
+
+    for (const entry of itemsPos) {
+      const prod = entry.producto
+      const cant = Number(entry.cantidad_a_cargar ?? entry.cantidad ?? 0)
+      if (!prod || cant <= 0) continue
+      agregarProducto(prod, cant)
+    }
   }
 
   const subtotalUsd = computed(() => {
@@ -138,6 +172,8 @@ export const usePosStore = defineStore('pos', () => {
     clienteDireccion,
     clienteEstadoBusqueda,
     descuentoUsd,
+    presupuestoOrigen,
+    presupuestoAdvertencias,
     subtotalUsd,
     impuestoUsd,
     totalUsd,
@@ -150,6 +186,8 @@ export const usePosStore = defineStore('pos', () => {
     agregarProducto,
     actualizarCantidad,
     eliminarItem,
-    limpiarCarrito
+    limpiarCarrito,
+    desvincularPresupuesto,
+    cargarDesdePresupuesto
   }
 })

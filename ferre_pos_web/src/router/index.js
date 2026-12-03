@@ -8,6 +8,7 @@ import ProductosView from '@/views/ProductosView.vue'
 import CategoriasView from '@/views/CategoriasView.vue'
 import InventarioView from '@/views/InventarioView.vue'
 import VentasView from '@/views/VentasView.vue'
+import PresupuestosView from '@/views/PresupuestosView.vue'
 import CajerosView from '@/views/CajerosView.vue'
 import CajaView from '@/views/CajaView.vue'
 
@@ -27,6 +28,7 @@ const routes = [
       { path: 'pos', name: 'pos', component: PosView },
       { path: 'ventas', name: 'ventas', component: VentasView },
       { path: 'caja', name: 'caja', component: CajaView },
+      { path: 'presupuestos', name: 'presupuestos', component: PresupuestosView, meta: { adminOnly: true } },
       { path: 'dashboard', name: 'dashboard', component: DashboardView, meta: { adminOnly: true } },
       { path: 'productos', name: 'productos', component: ProductosView, meta: { adminOnly: true } },
       { path: 'categorias', name: 'categorias', component: CategoriasView, meta: { adminOnly: true } },

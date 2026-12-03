@@ -147,6 +147,9 @@ async function abrirCajaRapida() {
 
 onMounted(() => {
   cargarDatosPos()
+  if (posStore.presupuestoOrigen && posStore.clienteNombre) {
+    mostrarCamposCliente.value = true
+  }
   nextTick(() => searchInputRef.value?.focus())
 })
 
@@ -390,6 +393,7 @@ async function confirmarFacturaBimonetaria() {
       descuento_usd: Number(posStore.descuentoUsd || 0),
       vuelto_usd: Number(vueltoUsdInput.value || 0),
       vuelto_ves: Number(vueltoVesInput.value || 0),
+      presupuesto_id: posStore.presupuestoOrigen?.id || null,
       items: posStore.items.map((i) => ({
         producto_id: i.producto.id,
         cantidad: Number(i.cantidad)
@@ -616,6 +620,35 @@ async function confirmarFacturaBimonetaria() {
         <button v-if="posStore.items.length" class="btn btn-outline btn-sm" @click="posStore.limpiarCarrito">
           Vaciar
         </button>
+      </div>
+
+      <!-- Banner si el carrito proviene de un Presupuesto Web -->
+      <div
+        v-if="posStore.presupuestoOrigen"
+        style="background: var(--amber-light); border: 1px solid #fcd34d; border-radius: 8px; padding: 0.6rem 0.75rem; margin-bottom: 0.75rem; font-size: 0.8rem"
+      >
+        <div style="display: flex; justify-content: space-between; align-items: center; gap: 0.5rem">
+          <div>
+            <strong style="color: #92400e">📋 Presupuesto Web #{{ posStore.presupuestoOrigen.codigo }}</strong>
+            <div v-if="posStore.presupuestoOrigen.nota" style="color: #78350f; font-size: 0.74rem">
+              Nota: {{ posStore.presupuestoOrigen.nota }}
+            </div>
+          </div>
+          <button
+            type="button"
+            class="btn btn-outline btn-sm"
+            style="font-size: 0.7rem; padding: 0.2rem 0.45rem"
+            @click="posStore.desvincularPresupuesto"
+          >
+            Desvincular
+          </button>
+        </div>
+        <ul
+          v-if="posStore.presupuestoAdvertencias.length"
+          style="margin: 0.4rem 0 0 1.1rem; color: #9a3412; font-size: 0.74rem"
+        >
+          <li v-for="(adv, idx) in posStore.presupuestoAdvertencias" :key="idx">{{ adv }}</li>
+        </ul>
       </div>
 
       <!-- Búsqueda y Registro de Cliente por Cédula / RIF -->

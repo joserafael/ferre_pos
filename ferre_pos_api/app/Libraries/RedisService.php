@@ -640,6 +640,24 @@ class RedisService
         }
     }
 
+    public static function deletePresupuesto(string $codigo): bool
+    {
+        $redis = self::getClient();
+        if (!$redis) {
+            return true;
+        }
+
+        $key = self::PREFIX . 'presupuesto:' . strtoupper(trim($codigo));
+
+        try {
+            $redis->del($key);
+            return true;
+        } catch (Throwable $e) {
+            self::log('warning', "Redis deletePresupuesto error ({$codigo}): " . $e->getMessage());
+            return false;
+        }
+    }
+
     // =========================================================================
     // CASO G: CAPTCHA de Suma y Bloqueo Temporal por IP (1 hora)
     // =========================================================================

@@ -7,6 +7,7 @@ use App\Models\CajaSesionModel;
 use App\Models\ClienteModel;
 use App\Models\MetodoPagoModel;
 use App\Models\MovimientoInventarioModel;
+use App\Models\PresupuestoModel;
 use App\Models\ProductoModel;
 use App\Models\TasaCambioModel;
 use App\Models\UnidadMedidaModel;
@@ -167,6 +168,8 @@ class VentaController extends ApiController
         $vueltoUsd        = max(0.00, round((float) ($payload['vuelto_usd'] ?? 0.00), 2));
         $vueltoVes        = max(0.00, round((float) ($payload['vuelto_ves'] ?? 0.00), 2));
         $carritoId        = trim((string) ($payload['carrito_id'] ?? $payload['reserva_id'] ?? ''));
+        $presupuestoId    = !empty($payload['presupuesto_id']) ? (int) $payload['presupuesto_id'] : null;
+        $presupuestoCod   = !empty($payload['presupuesto_codigo']) ? strtoupper(trim((string) $payload['presupuesto_codigo'])) : null;
         $items            = $payload['items'] ?? [];
         $pagos            = $payload['pagos'] ?? [];
 
@@ -195,6 +198,41 @@ class VentaController extends ApiController
                 409,
                 'CASH_REGISTER_CLOSED'
             );
+        }
+
+        // Si la venta proviene de un presupuesto web, verificar rol ADMIN, vigencia de 24h y estado ACTIVO
+        $presupuestoVinculado = null;
+        if ($presupuestoId !== null || $presupuestoCod !== null) {
+            if (strtoupper((string) ($auth['rol'] ?? '')) !== 'ADMIN') {
+                return $this->apiError(
+                    'Solo un administrador puede facturar presupuestos web.',
+                    403,
+                    'FORBIDDEN'
+                );
+            }
+
+            $presupuestoModel = new PresupuestoModel();
+            $presRow = $presupuestoId !== null
+                ? $presupuestoModel->find($presupuestoId)
+                : $presupuestoModel->where('codigo', $presupuestoCod)->first();
+
+            if (!$presRow) {
+                return $this->apiError('El presupuesto indicado no existe.', 404, 'PRESUPUESTO_NOT_FOUND');
+            }
+
+            $presInfo = PresupuestoModel::enriquecerEstado($presRow);
+            if ($presInfo['estado_efectivo'] === 'FACTURADO') {
+                return $this->apiError('Este presupuesto ya fue facturado anteriormente.', 409, 'PRESUPUESTO_ALREADY_BILLED');
+            }
+            if ($presInfo['esta_vencido'] || !$presInfo['puede_facturar']) {
+                return $this->apiError(
+                    'El presupuesto superó el plazo de 24 horas y está vencido. No puede facturarse.',
+                    422,
+                    'PRESUPUESTO_EXPIRED'
+                );
+            }
+
+            $presupuestoVinculado = $presInfo;
         }
 
         // Adquirir cerrojos atómicos distribuidos (Mutex) en Redis para cada producto a vender
@@ -459,6 +497,15 @@ class VentaController extends ApiController
             $pagoModel->insert($pago);
         }
 
+        if ($presupuestoVinculado !== null) {
+            (new PresupuestoModel())->update((int) $presupuestoVinculado['id'], [
+                'estado'        => 'FACTURADO',
+                'venta_id'      => $ventaId,
+                'facturado_por' => $auth['uid'] ?? 1,
+                'facturado_at'  => $now,
+            ]);
+        }
+
         $db->transComplete();
 
         if ($db->transStatus() === false) {
@@ -469,6 +516,11 @@ class VentaController extends ApiController
         // 1. Confirmar/liberar reserva de carrito en Redis
         if ($carritoId !== '') {
             RedisService::confirmCartStock($carritoId);
+        }
+
+        // 1b. Limpiar presupuesto de Redis si fue facturado
+        if ($presupuestoVinculado !== null && !empty($presupuestoVinculado['codigo'])) {
+            RedisService::deletePresupuesto((string) $presupuestoVinculado['codigo']);
         }
 
         // 2. Liberar cerrojos atómicos

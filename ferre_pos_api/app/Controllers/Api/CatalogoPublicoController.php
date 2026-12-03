@@ -3,6 +3,8 @@
 namespace App\Controllers\Api;
 
 use App\Libraries\RedisService;
+use App\Models\PresupuestoDetalleModel;
+use App\Models\PresupuestoModel;
 use App\Models\TasaCambioModel;
 use CodeIgniter\HTTP\ResponseInterface;
 
@@ -478,37 +480,92 @@ class CatalogoPublicoController extends ApiController
 
         $ttlSeconds = 86400; // 24 horas
         $now        = time();
+        $creadoSql  = date('Y-m-d H:i:s', $now);
+        $expiraSql  = date('Y-m-d H:i:s', $now + $ttlSeconds);
         $codigo     = strtoupper(bin2hex(random_bytes(4)));
 
+        $clienteNombreLimpio = $clienteNombre !== '' ? mb_substr($clienteNombre, 0, 80) : null;
+        $notaLimpia          = $nota !== '' ? mb_substr($nota, 0, 240) : null;
+        $totalUsdRedondeado  = round($totalUsd, 2);
+        $totalVesRedondeado  = round($totalVes, 2);
+
+        // Persistir en MySQL para consulta histórica en FerrePOS (vigencia 24h y leyenda de vencido)
+        $db = \Config\Database::connect();
+        $db->transStart();
+
+        $presupuestoModel = new PresupuestoModel();
+        $detalleModel     = new PresupuestoDetalleModel();
+
+        $presupuestoId = $presupuestoModel->insert([
+            'codigo'         => $codigo,
+            'origen'         => 'WEB',
+            'cliente_nombre' => $clienteNombreLimpio,
+            'nota'           => $notaLimpia,
+            'tasa_aplicada'  => $tasaVes,
+            'tasa_fuente'    => $tasaInfo['fuente'] ?? 'BCV Oficial',
+            'total_items'    => count($itemsCalculados),
+            'total_usd'      => $totalUsdRedondeado,
+            'total_ves'      => $totalVesRedondeado,
+            'estado'         => 'ACTIVO',
+            'ip_origen'      => $ip,
+            'creado_en'      => $creadoSql,
+            'expira_en'      => $expiraSql,
+        ], true);
+
+        foreach ($itemsCalculados as $itCalc) {
+            $detalleModel->insert([
+                'presupuesto_id'      => $presupuestoId,
+                'producto_id'         => $itCalc['producto_id'],
+                'sku'                 => $itCalc['sku'],
+                'nombre'              => $itCalc['nombre'],
+                'categoria_nombre'    => $itCalc['categoria_nombre'],
+                'unidad_venta_codigo' => $itCalc['unidad_venta_codigo'],
+                'unidad_venta_nombre' => $itCalc['unidad_venta_nombre'],
+                'permite_decimales'   => $itCalc['permite_decimales'] ? 1 : 0,
+                'exento_iva'          => $itCalc['exento_iva'] ? 1 : 0,
+                'porcentaje_iva'      => $itCalc['porcentaje_iva'],
+                'cantidad'            => $itCalc['cantidad'],
+                'precio_final_usd'    => $itCalc['precio_final_usd'],
+                'precio_final_ves'    => $itCalc['precio_final_ves'],
+                'subtotal_usd'        => $itCalc['subtotal_usd'],
+                'subtotal_ves'        => $itCalc['subtotal_ves'],
+            ]);
+        }
+
+        $db->transComplete();
+
+        if ($db->transStatus() === false) {
+            return $this->apiError(
+                'No se pudo almacenar el presupuesto en este momento.',
+                500,
+                'DB_TRANSACTION_ERROR'
+            );
+        }
+
         $presupuesto = [
+            'id'                    => (int) $presupuestoId,
             'codigo'                => $codigo,
-            'cliente_nombre'        => $clienteNombre !== '' ? mb_substr($clienteNombre, 0, 80) : null,
-            'nota'                  => $nota !== '' ? mb_substr($nota, 0, 240) : null,
+            'cliente_nombre'        => $clienteNombreLimpio,
+            'nota'                  => $notaLimpia,
             'creado_en'             => date('c', $now),
             'expira_en'             => date('c', $now + $ttlSeconds),
             'ttl_segundos'          => $ttlSeconds,
             'ttl_restante_segundos' => $ttlSeconds,
             'tasa_cambio'           => $tasaInfo,
             'total_items'           => count($itemsCalculados),
-            'total_usd'             => round($totalUsd, 2),
-            'total_ves'             => round($totalVes, 2),
+            'total_usd'             => $totalUsdRedondeado,
+            'total_ves'             => $totalVesRedondeado,
             'items'                 => $itemsCalculados,
         ];
 
-        $saved = RedisService::savePresupuesto($codigo, $presupuesto, $ttlSeconds);
-        if (!$saved) {
-            return $this->apiError(
-                'No se pudo almacenar el presupuesto en Redis en este momento.',
-                503,
-                'REDIS_UNAVAILABLE'
-            );
-        }
+        // También cachear en Redis con TTL de 24h para consultas públicas rápidas
+        RedisService::savePresupuesto($codigo, $presupuesto, $ttlSeconds);
 
         return $this->apiResponse($presupuesto, 'Presupuesto generado y almacenado por 24 horas.', 201);
     }
 
     /**
-     * Recupera un presupuesto temporal desde Redis por su código.
+     * Recupera un presupuesto temporal desde Redis (o respaldo MySQL si aún está dentro de 24h) por su código.
      */
     public function verPresupuesto(?string $codigo = null): ResponseInterface
     {
@@ -518,14 +575,69 @@ class CatalogoPublicoController extends ApiController
         }
 
         $presupuesto = RedisService::getPresupuesto($clean);
-        if ($presupuesto === null) {
-            return $this->apiError(
-                'El presupuesto no existe o expiró (vigencia máxima de 24 horas).',
-                404,
-                'PRESUPUESTO_NOT_FOUND'
-            );
+        if ($presupuesto !== null) {
+            return $this->apiResponse($presupuesto, 'Presupuesto obtenido exitosamente.');
         }
 
-        return $this->apiResponse($presupuesto, 'Presupuesto obtenido exitosamente.');
+        // Respaldo desde MySQL si aún está activo y dentro de las 24 horas
+        $row = (new PresupuestoModel())->where('codigo', $clean)->first();
+        if ($row) {
+            $enriquecido = PresupuestoModel::enriquecerEstado($row);
+            if ($enriquecido['puede_facturar']) {
+                $detalles = (new PresupuestoDetalleModel())
+                    ->where('presupuesto_id', (int) $row['id'])
+                    ->findAll();
+
+                $items = array_map(static function (array $d): array {
+                    return [
+                        'producto_id'         => (int) $d['producto_id'],
+                        'sku'                 => (string) ($d['sku'] ?? ''),
+                        'nombre'              => (string) $d['nombre'],
+                        'categoria_nombre'    => (string) ($d['categoria_nombre'] ?? 'General'),
+                        'unidad_venta_codigo' => (string) ($d['unidad_venta_codigo'] ?? 'UND'),
+                        'unidad_venta_nombre' => (string) ($d['unidad_venta_nombre'] ?? 'Unidad'),
+                        'permite_decimales'   => (int) $d['permite_decimales'] === 1,
+                        'exento_iva'          => (int) $d['exento_iva'] === 1,
+                        'porcentaje_iva'      => round((float) $d['porcentaje_iva'], 2),
+                        'cantidad'            => round((float) $d['cantidad'], 3),
+                        'precio_final_usd'    => round((float) $d['precio_final_usd'], 2),
+                        'precio_final_ves'    => round((float) $d['precio_final_ves'], 2),
+                        'subtotal_usd'        => round((float) $d['subtotal_usd'], 2),
+                        'subtotal_ves'        => round((float) $d['subtotal_ves'], 2),
+                    ];
+                }, $detalles);
+
+                $presupuestoDb = [
+                    'id'                    => (int) $row['id'],
+                    'codigo'                => (string) $row['codigo'],
+                    'cliente_nombre'        => $row['cliente_nombre'],
+                    'nota'                  => $row['nota'],
+                    'creado_en'             => date('c', strtotime((string) $row['creado_en'])),
+                    'expira_en'             => date('c', strtotime((string) $row['expira_en'])),
+                    'ttl_segundos'          => 86400,
+                    'ttl_restante_segundos' => $enriquecido['tiempo_restante_segundos'],
+                    'tasa_cambio'           => [
+                        'tasa_ves' => round((float) $row['tasa_aplicada'], 4),
+                        'fuente'   => (string) ($row['tasa_fuente'] ?? 'BCV Oficial'),
+                    ],
+                    'total_items'           => (int) $row['total_items'],
+                    'total_usd'             => round((float) $row['total_usd'], 2),
+                    'total_ves'             => round((float) $row['total_ves'], 2),
+                    'items'                 => $items,
+                ];
+
+                if ($enriquecido['tiempo_restante_segundos'] > 0) {
+                    RedisService::savePresupuesto($clean, $presupuestoDb, $enriquecido['tiempo_restante_segundos']);
+                }
+
+                return $this->apiResponse($presupuestoDb, 'Presupuesto obtenido exitosamente.');
+            }
+        }
+
+        return $this->apiError(
+            'El presupuesto no existe o expiró (vigencia máxima de 24 horas).',
+            404,
+            'PRESUPUESTO_NOT_FOUND'
+        );
     }
 }

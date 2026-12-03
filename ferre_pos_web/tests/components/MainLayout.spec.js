@@ -23,6 +23,7 @@ describe('MainLayout Component', () => {
       routes: [
         { path: '/', component: { template: '<div>Home</div>' } },
         { path: '/pos', name: 'pos', component: { template: '<div>POS</div>' } },
+        { path: '/presupuestos', name: 'presupuestos', component: { template: '<div>Presupuestos</div>' } },
         { path: '/ventas', component: { template: '<div>Ventas</div>' } },
         { path: '/caja', component: { template: '<div>Caja</div>' } },
         { path: '/dashboard', component: { template: '<div>Dashboard</div>' } },
@@ -68,6 +69,7 @@ describe('MainLayout Component', () => {
       }
     })
 
+    expect(wrapper.text()).toContain('Presupuestos Web')
     expect(wrapper.text()).toContain('Dashboard Bimonetario')
     expect(wrapper.text()).toContain('Compras & Kardex')
     expect(wrapper.text()).toContain('Cajeros & Histórico')
@@ -91,6 +93,7 @@ describe('MainLayout Component', () => {
     expect(wrapper.text()).toContain('Mis Ventas Realizadas')
 
     // No debe ver los módulos exclusivos de Admin
+    expect(wrapper.text()).not.toContain('Presupuestos Web')
     expect(wrapper.text()).not.toContain('Dashboard Bimonetario')
     expect(wrapper.text()).not.toContain('Compras & Kardex')
     expect(wrapper.text()).not.toContain('Cajeros & Histórico')
