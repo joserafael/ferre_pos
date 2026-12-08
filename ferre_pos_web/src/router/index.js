@@ -11,6 +11,7 @@ import VentasView from '@/views/VentasView.vue'
 import PresupuestosView from '@/views/PresupuestosView.vue'
 import CajerosView from '@/views/CajerosView.vue'
 import CajaView from '@/views/CajaView.vue'
+import ConfiguracionView from '@/views/ConfiguracionView.vue'
 
 const routes = [
   {
@@ -33,7 +34,8 @@ const routes = [
       { path: 'productos', name: 'productos', component: ProductosView, meta: { adminOnly: true } },
       { path: 'categorias', name: 'categorias', component: CategoriasView, meta: { adminOnly: true } },
       { path: 'inventario', name: 'inventario', component: InventarioView, meta: { adminOnly: true } },
-      { path: 'cajeros', name: 'cajeros', component: CajerosView, meta: { adminOnly: true } }
+      { path: 'cajeros', name: 'cajeros', component: CajerosView, meta: { adminOnly: true } },
+      { path: 'configuracion', name: 'configuracion', component: ConfiguracionView, meta: { adminOnly: true } }
     ]
   }
 ]

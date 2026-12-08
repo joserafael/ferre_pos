@@ -3,10 +3,12 @@ import { ref, onMounted } from 'vue'
 import { useRouter } from 'vue-router'
 import { useAuthStore } from '@/stores/authStore'
 import { useTasaStore } from '@/stores/tasaStore'
+import { useConfigStore } from '@/stores/configStore'
 
 const router = useRouter()
 const authStore = useAuthStore()
 const tasaStore = useTasaStore()
+const configStore = useConfigStore()
 
 const modalTasa = ref(false)
 const nuevaTasaInput = ref('')
@@ -16,6 +18,7 @@ const errorTasa = ref('')
 
 onMounted(() => {
   tasaStore.fetchTasaActiva()
+  configStore.fetchEmpresa()
 })
 
 function abrirModalTasa() {
@@ -93,6 +96,9 @@ async function cerrarSesion() {
           </router-link>
           <router-link to="/cajeros" class="nav-link" active-class="active">
             <span>👤</span> Cajeros & Histórico
+          </router-link>
+          <router-link to="/configuracion" class="nav-link" active-class="active">
+            <span>⚙️</span> Ajustes del Negocio
           </router-link>
         </template>
       </nav>

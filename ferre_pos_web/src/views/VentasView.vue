@@ -4,6 +4,7 @@ import api from '@/services/api'
 import { useTasaStore } from '@/stores/tasaStore'
 import { useAuthStore } from '@/stores/authStore'
 import PaginationBar from '@/components/PaginationBar.vue'
+import EmpresaFacturaHeader from '@/components/EmpresaFacturaHeader.vue'
 
 const tasaStore = useTasaStore()
 const authStore = useAuthStore()
@@ -206,6 +207,12 @@ async function anularFactura(venta) {
             </span>
           </div>
           <button class="btn btn-outline btn-sm" @click="facturaDetalle = null">✕</button>
+        </div>
+
+        <div
+          style="background: #f8fafc; padding: 0.75rem 1rem; border-radius: 8px; border: 1px dashed #cbd5e1; margin-bottom: 1rem"
+        >
+          <EmpresaFacturaHeader />
         </div>
 
         <div class="grid-3" style="margin-bottom: 1rem; font-size: 0.83rem">

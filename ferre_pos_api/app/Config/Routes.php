@@ -61,6 +61,9 @@ $routes->group('api', ['namespace' => 'App\Controllers\Api'], static function (R
         $routes->get('ventas', 'VentaController::index');
         $routes->get('ventas/(:num)', 'VentaController::show/$1');
         $routes->post('ventas', 'VentaController::create');
+
+        // Configuración del establecimiento (lectura para imprimir/mostrar en facturas)
+        $routes->get('configuracion/empresa', 'ConfiguracionController::empresa');
     });
 
     // Endpoints exclusivos de ADMINISTRADOR (prohibidos para CAJERO)
@@ -103,5 +106,8 @@ $routes->group('api', ['namespace' => 'App\Controllers\Api'], static function (R
         $routes->put('cajeros/(:num)', 'CajeroController::update/$1');
         $routes->get('cajeros/(:num)/ventas', 'CajeroController::ventas/$1');
         $routes->post('cajeros/(:num)/revocar-sesiones', 'CajeroController::revocarSesiones/$1');
+
+        // Ajustes / Configuración del establecimiento (solo ADMIN)
+        $routes->put('configuracion/empresa', 'ConfiguracionController::actualizarEmpresa');
     });
 });

@@ -4,6 +4,7 @@ import api from '@/services/api'
 import { useTasaStore } from '@/stores/tasaStore'
 import { usePosStore } from '@/stores/posStore'
 import { useCajaStore } from '@/stores/cajaStore'
+import EmpresaFacturaHeader from '@/components/EmpresaFacturaHeader.vue'
 
 const tasaStore = useTasaStore()
 const posStore = usePosStore()
@@ -1033,8 +1034,8 @@ async function confirmarFacturaBimonetaria() {
         </div>
 
         <div class="mono" style="background: #f8fafc; padding: 1rem; border-radius: 8px; border: 1px dashed #cbd5e1">
+          <EmpresaFacturaHeader style="margin-bottom: 0.5rem" />
           <div style="text-align: center; margin-bottom: 0.75rem">
-            <strong>FERRETERÍA POS VENEZUELA</strong><br />
             Factura: <strong>{{ facturaEmitida.numero_factura }}</strong><br />
             Fecha: {{ facturaEmitida.created_at }}<br />
             Cédula / RIF: <strong>{{ facturaEmitida.cliente_documento }}</strong><br />
