@@ -144,8 +144,18 @@ No requieren autenticación previa.
 
 | Método | Ruta                | Controlador                    | Descripción                                                                                                  |
 | :----- | :------------------ | :----------------------------- | :----------------------------------------------------------------------------------------------------------- |
-| `POST` | `/api/auth/login`   | `AuthController::login`        | Autentica al usuario por `username` o `email`, devuelve el token JWT, los datos del perfil y la tasa activa. |
-| `GET`  | `/api/tasas/activa` | `TasaCambioController::activa` | Consulta la tasa de cambio vigente (`USD` a `VES`).                                                          |
+| `POST` | `/api/auth/login`                  | `AuthController::login`                 | Autentica al usuario por `username` o `email`, devuelve el token JWT, los datos del perfil y la tasa activa. |
+| `GET`  | `/api/tasas/activa`                | `TasaCambioController::activa`          | Consulta la tasa de cambio vigente (`USD` a `VES`).                                                          |
+| `GET`  | `/api/publico/productos`           | `CatalogoPublicoController::productos`  | Lista el catálogo público con precios finales (IVA incluido) en USD y VES (`?q=&categoria_id=&page=&per_page=`). |
+| `GET`  | `/api/publico/productos/{id}`      | `CatalogoPublicoController::producto`   | Obtiene el detalle público de un producto activo.                                                            |
+| `GET`  | `/api/publico/categorias`          | `CatalogoPublicoController::categorias` | Lista las categorías activas con productos disponibles en el catálogo público.                               |
+| `GET`  | `/api/publico/captcha`             | `CatalogoPublicoController::captcha`    | Genera un CAPTCHA de suma simple almacenado en Redis (válido 10 minutos) para presupuestos web.              |
+| `POST` | `/api/publico/presupuestos`        | `CatalogoPublicoController::crearPresupuesto` | Crea un presupuesto web temporal (vigencia de 24 horas) tras validar CAPTCHA y límites de tasa.        |
+| `GET`  | `/api/publico/presupuestos/{cod}`  | `CatalogoPublicoController::verPresupuesto`   | Consulta un presupuesto público vigente por su código.                                                 |
+| `GET`  | `/api/publico/asistente/info`      | `AsistentePublicoController::info`      | Obtiene información general y estado del asistente virtual IA.                                               |
+| `POST` | `/api/publico/asistente/chat`      | `AsistentePublicoController::chat`      | Envía un mensaje de texto al asistente virtual IA (Gemini) con consulta a inventario/presupuestos.           |
+| `POST` | `/api/publico/asistente/voz`       | `AsistentePublicoController::voz`       | Envía audio al asistente virtual IA para consulta por voz.                                                     |
+| `POST` | `/api/publico/asistente/reiniciar` | `AsistentePublicoController::reiniciar` | Reinicia el historial de conversación de la sesión con el asistente virtual.                                 |
 
 ### 2. Endpoints de Operación POS (Roles: `CAJERO` y `ADMIN`)
 
@@ -153,19 +163,29 @@ Requieren filtro `jwt`. Permiten la operativa diaria de facturación y atención
 
 | Método | Ruta                   | Controlador                       | Descripción                                                                                                     |
 | :----- | :--------------------- | :-------------------------------- | :-------------------------------------------------------------------------------------------------------------- |
-| `GET`  | `/api/auth/me`         | `AuthController::me`              | Obtiene la sesión actual del usuario autenticado y la tasa activa.                                              |
-| `GET`  | `/api/categorias`      | `CategoriaController::index`      | Lista las categorías de productos disponibles.                                                                  |
-| `GET`  | `/api/unidades-medida` | `CatalogoController::unidades`    | Lista las unidades de medida y si permiten decimales.                                                           |
-| `GET`  | `/api/metodos-pago`    | `CatalogoController::metodosPago` | Lista los métodos de pago activos, su moneda y si exigen referencia.                                            |
-| `GET`  | `/api/productos`       | `ProductoController::index`       | Consulta el catálogo de productos con cálculo dinámico en bolívares.                                            |
-| `GET`  | `/api/productos/{id}`  | `ProductoController::show`        | Obtiene el detalle de un producto específico por su identificador.                                              |
-| `GET`  | `/api/clientes`        | `ClienteController::index`        | Lista el directorio de clientes registrados.                                                                    |
-| `GET`  | `/api/clientes/buscar` | `ClienteController::buscar`       | Busca clientes por documento de identidad (Cédula/RIF) o nombre.                                                |
-| `POST` | `/api/clientes`        | `ClienteController::create`       | Registra un nuevo cliente desde el punto de venta.                                                              |
-| `PUT`  | `/api/clientes/{id}`   | `ClienteController::update`       | Actualiza los datos de contacto de un cliente existente.                                                        |
-| `GET`  | `/api/ventas`          | `VentaController::index`          | Lista el historial de ventas (el cajero visualiza sus propias ventas).                                          |
-| `GET`  | `/api/ventas/{id}`     | `VentaController::show`           | Consulta el detalle completo de una factura, sus líneas y multipagos.                                           |
-| `POST` | `/api/ventas`          | `VentaController::create`         | Procesa una nueva venta, descuenta el stock, genera el movimiento en el kárdex y registra el desglose de pagos. |
+| `GET`  | `/api/auth/me`                   | `AuthController::me`              | Obtiene la sesión actual del usuario autenticado y la tasa activa.                                              |
+| `POST` | `/api/auth/logout`               | `AuthController::logout`          | Cierra la sesión actual e invalida el token JWT en la lista negra de Redis.                                     |
+| `POST` | `/api/pos/reservar-stock`        | `PosController::reservarStock`    | Reserva temporalmente stock en Redis para un carrito activo del POS.                                            |
+| `POST` | `/api/pos/liberar-stock`         | `PosController::liberarStock`     | Libera la reserva temporal de stock de un carrito en Redis.                                                     |
+| `GET`  | `/api/pos/stock-disponible/{id}` | `PosController::stockDisponible`  | Consulta el stock disponible real descontando reservas activas de otros cajeros.                                |
+| `GET`  | `/api/caja/actual`               | `CajaController::actual`          | Obtiene la sesión de caja abierta actualmente por el usuario.                                                   |
+| `POST` | `/api/caja/abrir`                | `CajaController::abrir`           | Abre una nueva sesión de caja con fondo inicial en USD y VES.                                                   |
+| `POST` | `/api/caja/cerrar`               | `CajaController::cerrar`          | Cierra la sesión de caja actual realizando el arqueo bimonetario.                                               |
+| `GET`  | `/api/caja/historial`            | `CajaController::historial`       | Lista el historial de sesiones de caja cerradas y abiertas.                                                     |
+| `GET`  | `/api/caja/{id}`                 | `CajaController::show`            | Consulta el detalle completo y arqueo de una sesión de caja por ID.                                             |
+| `GET`  | `/api/categorias`                | `CategoriaController::index`      | Lista las categorías de productos disponibles.                                                                  |
+| `GET`  | `/api/unidades-medida`           | `CatalogoController::unidades`    | Lista las unidades de medida y si permiten decimales.                                                           |
+| `GET`  | `/api/metodos-pago`              | `CatalogoController::metodosPago` | Lista los métodos de pago activos, su moneda y si exigen referencia.                                            |
+| `GET`  | `/api/productos`                 | `ProductoController::index`       | Consulta el catálogo de productos con cálculo dinámico en bolívares.                                            |
+| `GET`  | `/api/productos/{id}`            | `ProductoController::show`        | Obtiene el detalle de un producto específico por su identificador.                                              |
+| `GET`  | `/api/clientes`                  | `ClienteController::index`        | Lista el directorio de clientes registrados.                                                                    |
+| `GET`  | `/api/clientes/buscar`           | `ClienteController::buscar`       | Busca clientes por documento de identidad (Cédula/RIF) o nombre.                                                |
+| `POST` | `/api/clientes`                  | `ClienteController::create`       | Registra un nuevo cliente desde el punto de venta.                                                              |
+| `PUT`  | `/api/clientes/{id}`             | `ClienteController::update`       | Actualiza los datos de contacto de un cliente existente.                                                        |
+| `GET`  | `/api/ventas`                    | `VentaController::index`          | Lista el historial de ventas (el cajero visualiza sus propias ventas).                                          |
+| `GET`  | `/api/ventas/{id}`               | `VentaController::show`           | Consulta el detalle completo de una factura, sus líneas y multipagos.                                           |
+| `POST` | `/api/ventas`                    | `VentaController::create`         | Procesa una nueva venta, descuenta el stock, genera el movimiento en el kárdex y registra el desglose de pagos. |
+| `GET`  | `/api/configuracion/empresa`     | `ConfiguracionController::empresa` | Obtiene los datos fiscales y de encabezado del establecimiento para facturas y tickets.                         |
 
 ### 3. Endpoints Administrativos (Exclusivo Rol: `ADMIN`)
 
@@ -188,11 +208,17 @@ Requieren filtro `jwt:ADMIN`. Si un usuario con rol `CAJERO` intenta consumir es
 | `POST`   | `/api/inventario/entradas`      | `InventarioController::crearEntrada` | Registra una compra de mercancía (en USD o VES), aplica el factor de conversión, actualiza costos/precios e incrementa el stock en el kárdex. |
 | `POST`   | `/api/inventario/ajustes`       | `InventarioController::crearAjuste`  | Registra un ajuste manual de inventario (positivo o negativo) con observación obligatoria.                                                    |
 | `GET`    | `/api/inventario/kardex`        | `InventarioController::kardex`       | Consulta la bitácora inmutable de movimientos de inventario filtrable por producto, tipo o fecha.                                             |
-| `POST`   | `/api/ventas/{id}/anular`       | `VentaController::anular`            | Anula una factura emitida y revierte automáticamente las existencias al inventario mediante un movimiento `ANULACION_VENTA`.                  |
-| `GET`    | `/api/cajeros`                  | `CajeroController::index`            | Lista los usuarios con rol de cajero y sus indicadores de facturación.                                                                        |
-| `POST`   | `/api/cajeros`                  | `CajeroController::create`           | Crea una nueva cuenta de usuario con rol `CAJERO`.                                                                                            |
-| `PUT`    | `/api/cajeros/{id}`             | `CajeroController::update`           | Modifica los datos, contraseña o estado activo de un cajero.                                                                                  |
-| `GET`    | `/api/cajeros/{id}/ventas`      | `CajeroController::ventas`           | Consulta el historial detallado de ventas realizadas por un cajero específico.                                                                |
+| `POST`   | `/api/ventas/{id}/anular`                       | `VentaController::anular`                     | Anula una factura emitida y revierte automáticamente las existencias al inventario mediante un movimiento `ANULACION_VENTA`.                  |
+| `GET`    | `/api/presupuestos`                             | `PresupuestoController::index`                | Lista los presupuestos web con filtros por estado (`ACTIVO`, `VENCIDO`, `FACTURADO`), búsqueda y resumen de contadores.                       |
+| `GET`    | `/api/presupuestos/{id_o_codigo}`               | `PresupuestoController::show`                 | Obtiene el detalle completo de un presupuesto y el stock disponible en vivo de sus productos.                                                 |
+| `PUT`    | `/api/presupuestos/{id_o_codigo}`               | `PresupuestoController::update`               | Edita un presupuesto activo o vencido (agregar/quitar productos, cantidades, cliente/nota, actualizar tasa de cambio y renovar vigencia 24h).   |
+| `POST`   | `/api/presupuestos/{id_o_codigo}/preparar-facturacion` | `PresupuestoController::prepararFacturacion` | Valida vigencia de 24h y stock disponible para cargar el presupuesto directamente en el carrito del POS.                                   |
+| `GET`    | `/api/cajeros`                                  | `CajeroController::index`                     | Lista los usuarios con rol de cajero y sus indicadores de facturación.                                                                        |
+| `POST`   | `/api/cajeros`                                  | `CajeroController::create`                    | Crea una nueva cuenta de usuario con rol `CAJERO`.                                                                                            |
+| `PUT`    | `/api/cajeros/{id}`                             | `CajeroController::update`                    | Modifica los datos, contraseña o estado activo de un cajero.                                                                                  |
+| `GET`    | `/api/cajeros/{id}/ventas`                      | `CajeroController::ventas`                    | Consulta el historial detallado de ventas realizadas por un cajero específico.                                                                |
+| `POST`   | `/api/cajeros/{id}/revocar-sesiones`            | `CajeroController::revocarSesiones`           | Revoca inmediatamente todas las sesiones JWT activas de un cajero.                                                                            |
+| `PUT`    | `/api/configuracion/empresa`                    | `ConfiguracionController::actualizarEmpresa`  | Actualiza los datos fiscales, RIF, razón social, dirección y teléfono del establecimiento.                                                    |
 
 ---
 

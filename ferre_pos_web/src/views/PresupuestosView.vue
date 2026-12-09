@@ -1,10 +1,11 @@
 <script setup>
-import { ref, onMounted, onUnmounted } from 'vue'
+import { ref, computed, nextTick, onMounted, onUnmounted } from 'vue'
 import { useRouter } from 'vue-router'
 import api from '@/services/api'
 import { useTasaStore } from '@/stores/tasaStore'
 import { usePosStore } from '@/stores/posStore'
 import PaginationBar from '@/components/PaginationBar.vue'
+import ProductAutocomplete from '@/components/ProductAutocomplete.vue'
 
 const router = useRouter()
 const tasaStore = useTasaStore()
@@ -21,6 +22,17 @@ const cargando = ref(false)
 const enviandoCodigo = ref(null)
 const detallePresupuesto = ref(null)
 const cargandoDetalle = ref(false)
+const editandoPresupuesto = ref(null)
+const cargandoEdicion = ref(false)
+const guardandoEdicion = ref(false)
+const editErrorMsg = ref('')
+const productoBusquedaId = ref('')
+const editForm = ref({
+  cliente_nombre: '',
+  nota: '',
+  actualizar_tasa: false,
+  items: []
+})
 const errorMsg = ref('')
 const exitoMsg = ref('')
 const ahoraMs = ref(Date.now())
@@ -129,6 +141,174 @@ async function verDetalle(presupuesto) {
     errorMsg.value = e.message
   } finally {
     cargandoDetalle.value = false
+  }
+}
+
+function puedeEditar(p) {
+  const est = estadoEnVivo(p)
+  return est === 'ACTIVO' || est === 'VENCIDO'
+}
+
+const tasaEdicion = computed(() => {
+  if (!editandoPresupuesto.value) return tasaStore.tasaVes
+  if (estadoEnVivo(editandoPresupuesto.value) === 'VENCIDO' || editForm.value.actualizar_tasa) {
+    return tasaStore.tasaVes
+  }
+  return Number(editandoPresupuesto.value.tasa_aplicada || tasaStore.tasaVes)
+})
+
+const editItemsCalculados = computed(() => {
+  const tasa = tasaEdicion.value
+  return editForm.value.items.map((it) => {
+    const cant = Number(it.cantidad || 0)
+    const precioUsd = Number(it.precio_final_usd || 0)
+    const precioVes = Number((precioUsd * tasa).toFixed(2))
+    const subUsd = Number((precioUsd * cant).toFixed(2))
+    const subVes = Number((subUsd * tasa).toFixed(2))
+    return {
+      ...it,
+      precio_final_ves: precioVes,
+      subtotal_usd: subUsd,
+      subtotal_ves: subVes
+    }
+  })
+})
+
+const editTotalUsd = computed(() =>
+  Number(editItemsCalculados.value.reduce((acc, it) => acc + it.subtotal_usd, 0).toFixed(2))
+)
+
+const editTotalVes = computed(() =>
+  Number(editItemsCalculados.value.reduce((acc, it) => acc + it.subtotal_ves, 0).toFixed(2))
+)
+
+async function abrirEdicion(presupuesto) {
+  errorMsg.value = ''
+  exitoMsg.value = ''
+  editErrorMsg.value = ''
+  cargandoEdicion.value = true
+  try {
+    const [, res] = await Promise.all([
+      tasaStore.fetchTasaActiva(),
+      api.get(`/presupuestos/${encodeURIComponent(presupuesto.codigo)}`)
+    ])
+    const data = res.data
+    detallePresupuesto.value = null
+    editandoPresupuesto.value = data
+    editForm.value = {
+      cliente_nombre: data.cliente_nombre || '',
+      nota: data.nota || '',
+      actualizar_tasa: Boolean(data.esta_vencido || estadoEnVivo(data) === 'VENCIDO'),
+      items: (data.items || []).map((it) => ({
+        producto_id: it.producto_id,
+        sku: it.sku,
+        nombre: it.nombre,
+        unidad_venta_codigo: it.unidad_venta_codigo || 'UND',
+        permite_decimales: Boolean(it.permite_decimales),
+        exento_iva: Boolean(it.exento_iva),
+        porcentaje_iva: Number(it.porcentaje_iva || 0),
+        cantidad: Number(it.cantidad),
+        precio_final_usd: Number(it.precio_final_usd),
+        stock_disponible: Number(it.stock_disponible ?? 0),
+        producto_activo: Boolean(it.producto_activo)
+      }))
+    }
+  } catch (e) {
+    errorMsg.value = e?.message || 'No se pudo cargar el presupuesto para editar.'
+  } finally {
+    cargandoEdicion.value = false
+  }
+}
+
+function agregarProductoAEdicion(prod) {
+  if (!prod) return
+  editErrorMsg.value = ''
+  const idx = editForm.value.items.findIndex((it) => Number(it.producto_id) === Number(prod.id))
+  if (idx !== -1) {
+    const actual = editForm.value.items[idx]
+    actual.cantidad = actual.permite_decimales
+      ? Number((Number(actual.cantidad || 0) + 1).toFixed(3))
+      : Number(actual.cantidad || 0) + 1
+  } else {
+    const precioBaseUsd = Number(prod.precio_venta_usd || 0)
+    const exento = Number(prod.exento_iva) === 1 || prod.exento_iva === true
+    const porcIva = exento ? 0 : Number(prod.porcentaje_iva ?? 16)
+    const ivaUsd = Number((precioBaseUsd * (porcIva / 100)).toFixed(2))
+    const precioFinalUsd = Number((precioBaseUsd + ivaUsd).toFixed(2))
+    const permiteDec = Number(prod.permite_decimales) === 1 || prod.permite_decimales === true
+
+    editForm.value.items.push({
+      producto_id: Number(prod.id),
+      sku: prod.sku || '',
+      nombre: prod.nombre,
+      unidad_venta_codigo: prod.unidad_venta_codigo || 'UND',
+      permite_decimales: permiteDec,
+      exento_iva: exento,
+      porcentaje_iva: porcIva,
+      cantidad: 1,
+      precio_final_usd: precioFinalUsd,
+      stock_disponible: Number(prod.stock_disponible ?? prod.stock_actual ?? 0),
+      producto_activo: Number(prod.activo ?? 1) === 1
+    })
+  }
+  nextTick(() => {
+    productoBusquedaId.value = ''
+  })
+}
+
+function quitarProductoDeEdicion(index) {
+  editForm.value.items.splice(index, 1)
+}
+
+function normalizarCantidadItem(item) {
+  const val = Number(item.cantidad)
+  if (!Number.isFinite(val) || val <= 0) {
+    item.cantidad = item.permite_decimales ? 0.1 : 1
+    return
+  }
+  item.cantidad = item.permite_decimales ? Number(val.toFixed(3)) : Math.max(1, Math.round(val))
+}
+
+async function guardarEdicion() {
+  if (!editandoPresupuesto.value) return
+  editErrorMsg.value = ''
+  if (!editForm.value.items.length) {
+    editErrorMsg.value = 'El presupuesto debe tener al menos un producto.'
+    return
+  }
+
+  for (const it of editForm.value.items) {
+    normalizarCantidadItem(it)
+  }
+
+  guardandoEdicion.value = true
+  try {
+    const payload = {
+      cliente_nombre: editForm.value.cliente_nombre,
+      nota: editForm.value.nota,
+      actualizar_tasa: editForm.value.actualizar_tasa,
+      items: editForm.value.items.map((it) => ({
+        producto_id: it.producto_id,
+        cantidad: Number(it.cantidad)
+      }))
+    }
+    const res = await api.put(
+      `/presupuestos/${encodeURIComponent(editandoPresupuesto.value.codigo)}`,
+      payload
+    )
+    const estabaVencido = estadoEnVivo(editandoPresupuesto.value) === 'VENCIDO'
+    const codigoEditado = editandoPresupuesto.value.codigo
+    editandoPresupuesto.value = null
+    exitoMsg.value =
+      res.messages ||
+      (estabaVencido
+        ? `Presupuesto #${codigoEditado} actualizado y reactivado por 24 horas.`
+        : `Presupuesto #${codigoEditado} actualizado correctamente.`)
+    await cargarPresupuestos(false)
+  } catch (e) {
+    editErrorMsg.value = e?.message || 'No se pudo guardar los cambios del presupuesto.'
+  } finally {
+    guardandoEdicion.value = false
   }
 }
 
@@ -330,6 +510,14 @@ onUnmounted(() => {
                     Ver Detalle
                   </button>
                   <button
+                    v-if="puedeEditar(p)"
+                    class="btn btn-outline btn-sm"
+                    :disabled="cargandoEdicion"
+                    @click="abrirEdicion(p)"
+                  >
+                    {{ estadoEnVivo(p) === 'VENCIDO' ? '✏️ Editar / Reactivar' : '✏️ Editar' }}
+                  </button>
+                  <button
                     v-if="estadoEnVivo(p) === 'ACTIVO'"
                     class="btn btn-primary btn-sm"
                     :disabled="enviandoCodigo === p.codigo"
@@ -382,7 +570,7 @@ onUnmounted(() => {
         >
           <strong>⚠️ PRESUPUESTO VENCIDO</strong>
           <span>
-            Este presupuesto superó su período de vigencia de 24 horas (expiró el {{ detallePresupuesto.expira_en }}) y ya no puede enviarse a facturación.
+            Este presupuesto superó su período de vigencia de 24 horas (expiró el {{ detallePresupuesto.expira_en }}). Puedes editarlo para actualizar la tasa de cambio y reactivarlo por 24 horas.
           </span>
         </div>
         <div
@@ -481,12 +669,217 @@ onUnmounted(() => {
           <div style="display: flex; gap: 0.5rem">
             <button class="btn btn-outline" @click="detallePresupuesto = null">Cerrar</button>
             <button
+              v-if="puedeEditar(detallePresupuesto)"
+              class="btn btn-outline"
+              :disabled="cargandoEdicion"
+              @click="abrirEdicion(detallePresupuesto)"
+            >
+              {{ estadoEnVivo(detallePresupuesto) === 'VENCIDO' ? '✏️ Editar / Reactivar' : '✏️ Editar' }}
+            </button>
+            <button
               v-if="estadoEnVivo(detallePresupuesto) === 'ACTIVO'"
               class="btn btn-primary"
               :disabled="enviandoCodigo === detallePresupuesto.codigo"
               @click="enviarAFacturacion(detallePresupuesto)"
             >
               {{ enviandoCodigo === detallePresupuesto.codigo ? 'Enviando...' : '🧾 Enviar a Facturación (POS)' }}
+            </button>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- Modal Editar Presupuesto -->
+    <div v-if="editandoPresupuesto" class="modal-backdrop" @click.self="editandoPresupuesto = null">
+      <div class="modal-box" style="max-width: 840px">
+        <div class="modal-header">
+          <div>
+            <h3>
+              Editar Presupuesto #{{ editandoPresupuesto.codigo }}
+              <span :class="['badge', badgeClass(estadoEnVivo(editandoPresupuesto))]" style="margin-left: 0.4rem; font-size: 0.72rem">
+                {{ estadoEnVivo(editandoPresupuesto) }}
+              </span>
+            </h3>
+            <div style="font-size: 0.8rem; color: var(--text-muted)">
+              Creado: {{ editandoPresupuesto.creado_en }} · Tasa original:
+              <strong class="mono">Bs. {{ Number(editandoPresupuesto.tasa_aplicada).toFixed(4) }}</strong>
+            </div>
+          </div>
+          <button class="btn btn-outline btn-sm" @click="editandoPresupuesto = null">✕</button>
+        </div>
+
+        <div
+          v-if="editErrorMsg"
+          class="badge badge-danger"
+          style="width: 100%; padding: 0.65rem; margin-bottom: 0.9rem"
+        >
+          ⚠️ {{ editErrorMsg }}
+        </div>
+
+        <div
+          v-if="estadoEnVivo(editandoPresupuesto) === 'VENCIDO'"
+          class="estado-banner banner-vencido"
+        >
+          <strong>🔄 REACTIVACIÓN Y ACTUALIZACIÓN DE TASA</strong>
+          <span>
+            Este presupuesto venció el {{ editandoPresupuesto.expira_en }}. Al guardar se aplicará la tasa vigente
+            (<strong class="mono">Bs. {{ tasaStore.tasaVes.toFixed(4) }}</strong>) y se renovará su vigencia por 24 horas para poder facturarlo.
+          </span>
+        </div>
+
+        <div
+          v-else
+          style="display: flex; align-items: center; justify-content: space-between; gap: 0.75rem; flex-wrap: wrap; background: #f8fafc; border: 1px solid var(--border-color); border-radius: 8px; padding: 0.65rem 0.85rem; margin-bottom: 0.9rem; font-size: 0.84rem"
+        >
+          <label style="display: flex; align-items: center; gap: 0.5rem; cursor: pointer; font-weight: 600">
+            <input v-model="editForm.actualizar_tasa" type="checkbox" />
+            Actualizar a tasa vigente (<span class="mono">Bs. {{ tasaStore.tasaVes.toFixed(4) }}</span>) y renovar vigencia 24h
+          </label>
+          <span class="mono" style="font-size: 0.78rem; color: var(--text-muted)">
+            Tasa aplicada en edición: <strong>Bs. {{ tasaEdicion.toFixed(4) }}</strong>
+          </span>
+        </div>
+
+        <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 0.75rem; margin-bottom: 0.9rem">
+          <div>
+            <label style="display: block; font-size: 0.78rem; font-weight: 600; margin-bottom: 0.25rem">Cliente</label>
+            <input
+              v-model="editForm.cliente_nombre"
+              type="text"
+              class="form-control"
+              maxlength="80"
+              placeholder="Nombre del cliente (opcional)"
+            />
+          </div>
+          <div>
+            <label style="display: block; font-size: 0.78rem; font-weight: 600; margin-bottom: 0.25rem">Nota</label>
+            <input
+              v-model="editForm.nota"
+              type="text"
+              class="form-control"
+              maxlength="240"
+              placeholder="Observación o nota del presupuesto"
+            />
+          </div>
+        </div>
+
+        <div style="margin-bottom: 0.9rem">
+          <label style="display: block; font-size: 0.78rem; font-weight: 600; margin-bottom: 0.25rem">
+            Agregar producto al presupuesto
+          </label>
+          <ProductAutocomplete
+            v-model="productoBusquedaId"
+            placeholder="🔍 Buscar producto por SKU, código de barra o nombre para agregar..."
+            @select="agregarProductoAEdicion"
+          />
+        </div>
+
+        <div class="table-wrap" style="max-height: 300px; overflow-y: auto; margin-bottom: 1rem">
+          <table class="data-table">
+            <thead>
+              <tr>
+                <th>Producto</th>
+                <th style="width: 120px">Cantidad</th>
+                <th>Precio (IVA incl.)</th>
+                <th>Subtotal USD</th>
+                <th>Subtotal Bs.</th>
+                <th>Stock</th>
+                <th style="width: 70px"></th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr v-if="!editItemsCalculados.length">
+                <td colspan="7" style="text-align: center; color: var(--text-muted); padding: 1.25rem">
+                  No hay productos en este presupuesto. Agrega al menos uno arriba.
+                </td>
+              </tr>
+              <tr v-for="(it, idx) in editItemsCalculados" :key="it.producto_id">
+                <td>
+                  <strong>{{ it.nombre }}</strong>
+                  <div class="mono" style="font-size: 0.72rem; color: var(--text-muted)">
+                    {{ it.sku }} · {{ it.unidad_venta_codigo }}
+                  </div>
+                </td>
+                <td>
+                  <input
+                    v-model.number="editForm.items[idx].cantidad"
+                    type="number"
+                    class="form-control mono"
+                    style="padding: 0.3rem 0.45rem; font-size: 0.85rem"
+                    :step="it.permite_decimales ? '0.001' : '1'"
+                    :min="it.permite_decimales ? '0.001' : '1'"
+                    @blur="normalizarCantidadItem(editForm.items[idx])"
+                  />
+                </td>
+                <td class="mono">
+                  <div>{{ tasaStore.formatUsd(it.precio_final_usd) }}</div>
+                  <div style="font-size: 0.72rem; color: var(--text-muted)">{{ tasaStore.formatVes(it.precio_final_ves) }}</div>
+                </td>
+                <td class="mono"><strong>{{ tasaStore.formatUsd(it.subtotal_usd) }}</strong></td>
+                <td class="mono">{{ tasaStore.formatVes(it.subtotal_ves) }}</td>
+                <td class="mono">
+                  <span
+                    :class="[
+                      'badge',
+                      !it.producto_activo
+                        ? 'badge-danger'
+                        : it.stock_disponible >= Number(it.cantidad)
+                          ? 'badge-usd'
+                          : 'badge-amber'
+                    ]"
+                  >
+                    {{
+                      !it.producto_activo
+                        ? 'Inactivo'
+                        : Number(it.stock_disponible).toFixed(it.permite_decimales ? 3 : 0)
+                    }}
+                  </span>
+                </td>
+                <td>
+                  <button
+                    type="button"
+                    class="btn btn-outline btn-sm"
+                    style="color: var(--danger); border-color: #fecaca"
+                    title="Quitar producto"
+                    @click="quitarProductoDeEdicion(idx)"
+                  >
+                    ✕
+                  </button>
+                </td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+
+        <div style="display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 0.75rem; border-top: 1px solid var(--border-color); padding-top: 0.9rem">
+          <div>
+            <div style="font-size: 0.78rem; color: var(--text-muted)">
+              Tasa aplicada: <strong class="mono">Bs. {{ tasaEdicion.toFixed(4) }}</strong> · Ítems:
+              <strong class="mono">{{ editItemsCalculados.length }}</strong>
+            </div>
+            <div class="mono" style="font-size: 1.05rem; font-weight: 800">
+              <span style="color: var(--usd-green)">{{ tasaStore.formatUsd(editTotalUsd) }}</span>
+              <span style="margin: 0 0.45rem; color: var(--text-muted)">/</span>
+              <span style="color: var(--ves-blue)">{{ tasaStore.formatVes(editTotalVes) }}</span>
+            </div>
+          </div>
+
+          <div style="display: flex; gap: 0.5rem">
+            <button class="btn btn-outline" :disabled="guardandoEdicion" @click="editandoPresupuesto = null">
+              Cancelar
+            </button>
+            <button
+              class="btn btn-primary"
+              :disabled="guardandoEdicion || !editForm.items.length"
+              @click="guardarEdicion"
+            >
+              {{
+                guardandoEdicion
+                  ? 'Guardando...'
+                  : estadoEnVivo(editandoPresupuesto) === 'VENCIDO'
+                    ? '💾 Guardar y Reactivar (24h)'
+                    : '💾 Guardar Cambios'
+              }}
             </button>
           </div>
         </div>

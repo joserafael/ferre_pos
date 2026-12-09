@@ -104,6 +104,7 @@ $routes->group('api', ['namespace' => 'App\Controllers\Api'], static function (R
         // Presupuestos Web (exclusivo de ADMINISTRADOR: vigencia 24h y envío a facturación en POS)
         $routes->get('presupuestos', 'PresupuestoController::index');
         $routes->get('presupuestos/(:segment)', 'PresupuestoController::show/$1');
+        $routes->put('presupuestos/(:segment)', 'PresupuestoController::update/$1');
         $routes->post('presupuestos/(:segment)/preparar-facturacion', 'PresupuestoController::prepararFacturacion/$1');
 
         // Gestión de Cajeros e Histórico de Ventas por Cajero

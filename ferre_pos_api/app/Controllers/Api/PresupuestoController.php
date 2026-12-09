@@ -5,6 +5,7 @@ namespace App\Controllers\Api;
 use App\Libraries\RedisService;
 use App\Models\PresupuestoDetalleModel;
 use App\Models\PresupuestoModel;
+use App\Models\TasaCambioModel;
 use CodeIgniter\HTTP\ResponseInterface;
 
 /**
@@ -128,13 +129,8 @@ class PresupuestoController extends ApiController
         ], 'Listado de presupuestos obtenido.');
     }
 
-    public function show($identificador = null): ResponseInterface
+    private function construirDetallePresupuesto(array $row): array
     {
-        $row = $this->buscarPresupuestoRow($identificador);
-        if (!$row) {
-            return $this->apiError('Presupuesto no encontrado.', 404, 'NOT_FOUND');
-        }
-
         $presupuesto = PresupuestoModel::enriquecerEstado($row);
 
         $db = \Config\Database::connect();
@@ -179,7 +175,233 @@ class PresupuestoController extends ApiController
 
         $presupuesto['items'] = $items;
 
-        return $this->apiResponse($presupuesto, 'Detalle del presupuesto obtenido.');
+        return $presupuesto;
+    }
+
+    public function show($identificador = null): ResponseInterface
+    {
+        $row = $this->buscarPresupuestoRow($identificador);
+        if (!$row) {
+            return $this->apiError('Presupuesto no encontrado.', 404, 'NOT_FOUND');
+        }
+
+        return $this->apiResponse($this->construirDetallePresupuesto($row), 'Detalle del presupuesto obtenido.');
+    }
+
+    /**
+     * Edita un presupuesto (activo o vencido): permite agregar/quitar productos,
+     * ajustar cantidades, actualizar cliente/nota y actualizar a la tasa de cambio vigente
+     * renovando la vigencia por 24 horas para poder facturarlo.
+     */
+    public function update($identificador = null): ResponseInterface
+    {
+        $row = $this->buscarPresupuestoRow($identificador);
+        if (!$row) {
+            return $this->apiError('Presupuesto no encontrado.', 404, 'NOT_FOUND');
+        }
+
+        $presupuesto = PresupuestoModel::enriquecerEstado($row);
+
+        if ($presupuesto['estado_efectivo'] === 'FACTURADO') {
+            return $this->apiError(
+                'Este presupuesto ya fue facturado' . (!empty($presupuesto['numero_factura']) ? " ({$presupuesto['numero_factura']})" : '') . ' y no puede editarse.',
+                409,
+                'PRESUPUESTO_ALREADY_BILLED'
+            );
+        }
+
+        if ($presupuesto['estado_efectivo'] === 'ANULADO') {
+            return $this->apiError('Este presupuesto se encuentra anulado y no puede editarse.', 422, 'PRESUPUESTO_CANCELLED');
+        }
+
+        $payload = $this->getRequestPayload();
+
+        $clienteNombre = array_key_exists('cliente_nombre', $payload)
+            ? trim((string) ($payload['cliente_nombre'] ?? ''))
+            : (string) ($row['cliente_nombre'] ?? '');
+        $nota = array_key_exists('nota', $payload)
+            ? trim((string) ($payload['nota'] ?? ''))
+            : (string) ($row['nota'] ?? '');
+
+        $clienteNombreLimpio = $clienteNombre !== '' ? mb_substr($clienteNombre, 0, 80) : null;
+        $notaLimpia          = $nota !== '' ? mb_substr($nota, 0, 240) : null;
+
+        $estabaVencido  = (bool) $presupuesto['esta_vencido'];
+        $actualizarTasa = $estabaVencido || !empty($payload['actualizar_tasa']);
+
+        if ($actualizarTasa) {
+            $tasaActiva = (new TasaCambioModel())->getActiva();
+            $tasaVes    = $tasaActiva ? round((float) $tasaActiva['tasa_ves'], 4) : 1.0000;
+            $tasaFuente = $tasaActiva ? (string) ($tasaActiva['fuente'] ?? 'BCV Oficial') : 'Referencial';
+        } else {
+            $tasaVes    = round((float) $row['tasa_aplicada'], 4);
+            $tasaFuente = (string) ($row['tasa_fuente'] ?? 'BCV Oficial');
+        }
+
+        $detalleModel = new PresupuestoDetalleModel();
+        if (array_key_exists('items', $payload)) {
+            $itemsInput = $payload['items'];
+            if (!is_array($itemsInput) || empty($itemsInput)) {
+                return $this->apiError('El presupuesto debe contener al menos un producto.', 422, 'EMPTY_QUOTE');
+            }
+            if (count($itemsInput) > 100) {
+                return $this->apiError('El presupuesto no puede exceder 100 productos.', 422, 'TOO_MANY_ITEMS');
+            }
+        } else {
+            $itemsInput = $detalleModel->where('presupuesto_id', (int) $row['id'])->findAll();
+            if (empty($itemsInput)) {
+                return $this->apiError('El presupuesto no contiene productos.', 422, 'EMPTY_QUOTE');
+            }
+        }
+
+        $cantidadesPorId = [];
+        foreach ($itemsInput as $idx => $it) {
+            $productoId = (int) ($it['producto_id'] ?? $it['id'] ?? 0);
+            $cantidad   = isset($it['cantidad']) ? round((float) $it['cantidad'], 3) : 0.0;
+
+            if ($productoId <= 0 || $cantidad <= 0) {
+                return $this->apiError(
+                    'Ítem #' . ($idx + 1) . ': producto y cantidad deben ser válidos y mayores a cero.',
+                    422,
+                    'VALIDATION_ERROR'
+                );
+            }
+
+            $cantidadesPorId[$productoId] = round(($cantidadesPorId[$productoId] ?? 0.0) + $cantidad, 3);
+        }
+
+        $db  = \Config\Database::connect();
+        $ids = array_keys($cantidadesPorId);
+
+        $prodRows = $db->table('productos p')
+            ->select('p.*, c.nombre as categoria_nombre, uv.codigo as unidad_venta_codigo, uv.nombre as unidad_venta_nombre, uv.permite_decimales')
+            ->join('categorias c', 'c.id = p.categoria_id', 'left')
+            ->join('unidades_medida uv', 'uv.id = p.unidad_venta_id', 'left')
+            ->whereIn('p.id', $ids)
+            ->where('p.activo', 1)
+            ->where('p.precio_venta_usd >', 0)
+            ->get()
+            ->getResultArray();
+
+        $productosPorId = [];
+        foreach ($prodRows as $pr) {
+            $productosPorId[(int) $pr['id']] = $pr;
+        }
+
+        $itemsCalculados = [];
+        $totalUsd        = 0.00;
+        $totalVes        = 0.00;
+
+        foreach ($cantidadesPorId as $productoId => $cantidad) {
+            if (!isset($productosPorId[$productoId])) {
+                return $this->apiError(
+                    "El producto ID {$productoId} no existe o no está activo para presupuesto.",
+                    422,
+                    'PRODUCT_NOT_FOUND'
+                );
+            }
+
+            $p              = $productosPorId[$productoId];
+            $permiteDec     = (int) ($p['permite_decimales'] ?? 0) === 1;
+            $cantidadFinal  = $permiteDec ? max(0.001, round($cantidad, 3)) : (float) max(1, (int) round($cantidad));
+            $precioBaseUsd  = round((float) $p['precio_venta_usd'], 2);
+            $exentoIva      = (int) ($p['exento_iva'] ?? 0) === 1;
+            $porcentajeIva  = $exentoIva ? 0.00 : round((float) ($p['porcentaje_iva'] ?? 16.00), 2);
+            $ivaUsd         = round($precioBaseUsd * ($porcentajeIva / 100), 2);
+            $precioFinalUsd = round($precioBaseUsd + $ivaUsd, 2);
+            $precioFinalVes = round($precioFinalUsd * $tasaVes, 2);
+            $subtotalUsd    = round($precioFinalUsd * $cantidadFinal, 2);
+            $subtotalVes    = round($subtotalUsd * $tasaVes, 2);
+
+            $totalUsd += $subtotalUsd;
+            $totalVes += $subtotalVes;
+
+            $itemsCalculados[] = [
+                'presupuesto_id'      => (int) $row['id'],
+                'producto_id'         => (int) $p['id'],
+                'sku'                 => (string) ($p['sku'] ?? ''),
+                'nombre'              => (string) $p['nombre'],
+                'categoria_nombre'    => (string) ($p['categoria_nombre'] ?? 'General'),
+                'unidad_venta_codigo' => (string) ($p['unidad_venta_codigo'] ?? 'UND'),
+                'unidad_venta_nombre' => (string) ($p['unidad_venta_nombre'] ?? 'Unidad'),
+                'permite_decimales'   => $permiteDec ? 1 : 0,
+                'exento_iva'          => $exentoIva ? 1 : 0,
+                'porcentaje_iva'      => $porcentajeIva,
+                'cantidad'            => $cantidadFinal,
+                'precio_final_usd'    => $precioFinalUsd,
+                'precio_final_ves'    => $precioFinalVes,
+                'subtotal_usd'        => $subtotalUsd,
+                'subtotal_ves'        => $subtotalVes,
+            ];
+        }
+
+        $now        = time();
+        $ttlSeconds = 86400;
+        $expiraEn   = ($estabaVencido || $actualizarTasa || !empty($payload['renovar_vigencia']))
+            ? date('Y-m-d H:i:s', $now + $ttlSeconds)
+            : (string) $row['expira_en'];
+
+        $db->transStart();
+
+        (new PresupuestoModel())->update((int) $row['id'], [
+            'cliente_nombre' => $clienteNombreLimpio,
+            'nota'           => $notaLimpia,
+            'tasa_aplicada'  => $tasaVes,
+            'tasa_fuente'    => $tasaFuente,
+            'total_items'    => count($itemsCalculados),
+            'total_usd'      => round($totalUsd, 2),
+            'total_ves'      => round($totalVes, 2),
+            'estado'         => 'ACTIVO',
+            'expira_en'      => $expiraEn,
+        ]);
+
+        $detalleModel->where('presupuesto_id', (int) $row['id'])->delete();
+        foreach ($itemsCalculados as $itCalc) {
+            $detalleModel->insert($itCalc);
+        }
+
+        $db->transComplete();
+
+        if ($db->transStatus() === false) {
+            return $this->apiError(
+                'No se pudo actualizar el presupuesto en este momento.',
+                500,
+                'DB_TRANSACTION_ERROR'
+            );
+        }
+
+        $rowActualizada = $this->buscarPresupuestoRow((int) $row['id']);
+        $detalleActualizado = $this->construirDetallePresupuesto($rowActualizada);
+
+        // Sincronizar caché en Redis con la vigencia restante
+        $ttlRestante = (int) ($detalleActualizado['tiempo_restante_segundos'] ?? 0);
+        if ($ttlRestante > 0 && !empty($detalleActualizado['codigo'])) {
+            RedisService::savePresupuesto((string) $detalleActualizado['codigo'], [
+                'id'                    => (int) $detalleActualizado['id'],
+                'codigo'                => (string) $detalleActualizado['codigo'],
+                'cliente_nombre'        => $detalleActualizado['cliente_nombre'],
+                'nota'                  => $detalleActualizado['nota'],
+                'creado_en'             => date('c', strtotime((string) $detalleActualizado['creado_en'])),
+                'expira_en'             => date('c', strtotime((string) $detalleActualizado['expira_en'])),
+                'ttl_segundos'          => $ttlSeconds,
+                'ttl_restante_segundos' => $ttlRestante,
+                'tasa_cambio'           => [
+                    'tasa_ves' => $tasaVes,
+                    'fuente'   => $tasaFuente,
+                ],
+                'total_items'           => (int) $detalleActualizado['total_items'],
+                'total_usd'             => (float) $detalleActualizado['total_usd'],
+                'total_ves'             => (float) $detalleActualizado['total_ves'],
+                'items'                 => $detalleActualizado['items'],
+            ], $ttlRestante);
+        }
+
+        return $this->apiResponse(
+            $detalleActualizado,
+            $estabaVencido
+                ? 'Presupuesto actualizado con la tasa vigente y reactivado por 24 horas.'
+                : 'Presupuesto actualizado correctamente.'
+        );
     }
 
     /**

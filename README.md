@@ -252,7 +252,11 @@ JWT_TTL=86400
 - `POST /api/inventario/ajustes`: Ajustes positivos e negativos de estoque.
 - `GET /api/inventario/kardex`: Consulta paginada do Kardex imutável com filtros por produto, tipo e busca (`?page=&per_page=&q=`).
 - `GET /api/ventas` | `GET /api/ventas/{id}` | `POST /api/ventas` | `POST /api/ventas/{id}/anular`: Emissão de vendas bimonetárias com pagamento misto, trava distribuída no Redis e estorno automático no Kardex.
+- `GET /api/presupuestos` | `GET /api/presupuestos/{id_o_codigo}` | `PUT /api/presupuestos/{id_o_codigo}` | `POST /api/presupuestos/{id_o_codigo}/preparar-facturacion`: Gestão de orçamentos web (listagem, detalhe, edição de itens, atualização de taxa com renovação de 24h e envio ao PDV).
+- `GET /api/configuracion/empresa` | `PUT /api/configuracion/empresa`: Consulta e atualização dos dados fiscais do estabelecimento.
 - `GET /api/cajeros` | `POST /api/cajeros` | `PUT /api/cajeros/{id}` | `GET /api/cajeros/{id}/ventas` | `POST /api/cajeros/{id}/revocar-sesiones`: Gestão de operadores, histórico e revogação em massa de sessões JWT.
+- `GET /api/publico/productos` | `GET /api/publico/productos/{id}` | `GET /api/publico/categorias` | `GET /api/publico/captcha` | `POST /api/publico/presupuestos` | `GET /api/publico/presupuestos/{codigo}`: Catálogo público de leitura e geração de orçamentos web com validade de 24h.
+- `GET /api/publico/asistente/info` | `POST /api/publico/asistente/chat` | `POST /api/publico/asistente/voz` | `POST /api/publico/asistente/reiniciar`: Assistente virtual IA público (Google Gemini) integrado ao estoque e orçamentos.
 
 ---
 

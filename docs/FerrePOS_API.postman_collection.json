@@ -1307,6 +1307,537 @@
 					"response": []
 				}
 			]
+		},
+		{
+			"name": "11. Presupuestos Web (Admin)",
+			"item": [
+				{
+					"name": "Listar Presupuestos",
+					"request": {
+						"method": "GET",
+						"header": [],
+						"url": {
+							"raw": "{{baseUrl}}/api/presupuestos?page=1&per_page=25&estado=&q=",
+							"host": [
+								"{{baseUrl}}"
+							],
+							"path": [
+								"api",
+								"presupuestos"
+							],
+							"query": [
+								{
+									"key": "page",
+									"value": "1"
+								},
+								{
+									"key": "per_page",
+									"value": "25"
+								},
+								{
+									"key": "estado",
+									"value": "",
+									"description": "ACTIVO, VENCIDO, FACTURADO, ANULADO"
+								},
+								{
+									"key": "q",
+									"value": ""
+								}
+							]
+						},
+						"description": "Lista los presupuestos web con resumen por estado y vigencia de 24 horas."
+					},
+					"response": []
+				},
+				{
+					"name": "Ver Detalle de Presupuesto",
+					"request": {
+						"method": "GET",
+						"header": [],
+						"url": {
+							"raw": "{{baseUrl}}/api/presupuestos/A1B2C3D4",
+							"host": [
+								"{{baseUrl}}"
+							],
+							"path": [
+								"api",
+								"presupuestos",
+								"A1B2C3D4"
+							]
+						},
+						"description": "Obtiene el detalle de un presupuesto por ID o código junto con el stock disponible actual de cada ítem."
+					},
+					"response": []
+				},
+				{
+					"name": "Editar / Reactivar Presupuesto",
+					"request": {
+						"method": "PUT",
+						"header": [
+							{
+								"key": "Content-Type",
+								"value": "application/json"
+							}
+						],
+						"body": {
+							"mode": "raw",
+							"raw": "{\n    \"cliente_nombre\": \"Juan Pérez\",\n    \"nota\": \"Actualizado en tienda\",\n    \"actualizar_tasa\": true,\n    \"items\": [\n        {\n            \"producto_id\": 1,\n            \"cantidad\": 2\n        }\n    ]\n}"
+						},
+						"url": {
+							"raw": "{{baseUrl}}/api/presupuestos/A1B2C3D4",
+							"host": [
+								"{{baseUrl}}"
+							],
+							"path": [
+								"api",
+								"presupuestos",
+								"A1B2C3D4"
+							]
+						},
+						"description": "Edita productos, cantidades, cliente/nota de un presupuesto activo o vencido. Si está vencido o actualizar_tasa=true, aplica la tasa vigente y renueva 24 horas de vigencia."
+					},
+					"response": []
+				},
+				{
+					"name": "Preparar Facturación en POS",
+					"request": {
+						"method": "POST",
+						"header": [],
+						"url": {
+							"raw": "{{baseUrl}}/api/presupuestos/A1B2C3D4/preparar-facturacion",
+							"host": [
+								"{{baseUrl}}"
+							],
+							"path": [
+								"api",
+								"presupuestos",
+								"A1B2C3D4",
+								"preparar-facturacion"
+							]
+						},
+						"description": "Valida que el presupuesto esté activo (dentro de 24h) y devuelve los ítems formateados para cargar en el carrito del POS."
+					},
+					"response": []
+				}
+			]
+		},
+		{
+			"name": "12. Configuración del Establecimiento",
+			"item": [
+				{
+					"name": "Obtener Datos de la Empresa",
+					"request": {
+						"method": "GET",
+						"header": [],
+						"url": {
+							"raw": "{{baseUrl}}/api/configuracion/empresa",
+							"host": [
+								"{{baseUrl}}"
+							],
+							"path": [
+								"api",
+								"configuracion",
+								"empresa"
+							]
+						},
+						"description": "Consulta la razón social, RIF, dirección y teléfono del establecimiento para tickets y facturas."
+					},
+					"response": []
+				},
+				{
+					"name": "Actualizar Datos de la Empresa (Admin)",
+					"request": {
+						"method": "PUT",
+						"header": [
+							{
+								"key": "Content-Type",
+								"value": "application/json"
+							}
+						],
+						"body": {
+							"mode": "raw",
+							"raw": "{\n    \"nombre_empresa\": \"Ferretería La Bajadita C.A.\",\n    \"rif\": \"J-12345678-9\",\n    \"direccion\": \"Av. Principal, Local 1\",\n    \"telefono\": \"0414-0000000\"\n}"
+						},
+						"url": {
+							"raw": "{{baseUrl}}/api/configuracion/empresa",
+							"host": [
+								"{{baseUrl}}"
+							],
+							"path": [
+								"api",
+								"configuracion",
+								"empresa"
+							]
+						},
+						"description": "Actualiza los datos fiscales del establecimiento (solo ADMIN)."
+					},
+					"response": []
+				}
+			]
+		},
+		{
+			"name": "13. Catálogo Público y Presupuestos Web",
+			"item": [
+				{
+					"name": "Listar Productos Públicos",
+					"request": {
+						"auth": {
+							"type": "noauth"
+						},
+						"method": "GET",
+						"header": [],
+						"url": {
+							"raw": "{{baseUrl}}/api/publico/productos?page=1&per_page=12&q=&categoria_id=",
+							"host": [
+								"{{baseUrl}}"
+							],
+							"path": [
+								"api",
+								"publico",
+								"productos"
+							],
+							"query": [
+								{
+									"key": "page",
+									"value": "1"
+								},
+								{
+									"key": "per_page",
+									"value": "12"
+								},
+								{
+									"key": "q",
+									"value": ""
+								},
+								{
+									"key": "categoria_id",
+									"value": ""
+								}
+							]
+						},
+						"description": "Catálogo público de solo lectura con precios finales (IVA incluido) en USD y VES."
+					},
+					"response": []
+				},
+				{
+					"name": "Ver Producto Público",
+					"request": {
+						"auth": {
+							"type": "noauth"
+						},
+						"method": "GET",
+						"header": [],
+						"url": {
+							"raw": "{{baseUrl}}/api/publico/productos/1",
+							"host": [
+								"{{baseUrl}}"
+							],
+							"path": [
+								"api",
+								"publico",
+								"productos",
+								"1"
+							]
+						}
+					},
+					"response": []
+				},
+				{
+					"name": "Listar Categorías Públicas",
+					"request": {
+						"auth": {
+							"type": "noauth"
+						},
+						"method": "GET",
+						"header": [],
+						"url": {
+							"raw": "{{baseUrl}}/api/publico/categorias",
+							"host": [
+								"{{baseUrl}}"
+							],
+							"path": [
+								"api",
+								"publico",
+								"categorias"
+							]
+						}
+					},
+					"response": []
+				},
+				{
+					"name": "Generar CAPTCHA para Presupuesto",
+					"request": {
+						"auth": {
+							"type": "noauth"
+						},
+						"method": "GET",
+						"header": [],
+						"url": {
+							"raw": "{{baseUrl}}/api/publico/captcha",
+							"host": [
+								"{{baseUrl}}"
+							],
+							"path": [
+								"api",
+								"publico",
+								"captcha"
+							]
+						}
+					},
+					"response": []
+				},
+				{
+					"name": "Crear Presupuesto Público",
+					"request": {
+						"auth": {
+							"type": "noauth"
+						},
+						"method": "POST",
+						"header": [
+							{
+								"key": "Content-Type",
+								"value": "application/json"
+							}
+						],
+						"body": {
+							"mode": "raw",
+							"raw": "{\n    \"captcha_id\": \"\",\n    \"captcha_respuesta\": 5,\n    \"cliente_nombre\": \"Cliente Web\",\n    \"nota\": \"Retiro en tienda\",\n    \"items\": [\n        {\n            \"producto_id\": 1,\n            \"cantidad\": 2\n        }\n    ]\n}"
+						},
+						"url": {
+							"raw": "{{baseUrl}}/api/publico/presupuestos",
+							"host": [
+								"{{baseUrl}}"
+							],
+							"path": [
+								"api",
+								"publico",
+								"presupuestos"
+							]
+						}
+					},
+					"response": []
+				},
+				{
+					"name": "Consultar Presupuesto Público por Código",
+					"request": {
+						"auth": {
+							"type": "noauth"
+						},
+						"method": "GET",
+						"header": [],
+						"url": {
+							"raw": "{{baseUrl}}/api/publico/presupuestos/A1B2C3D4",
+							"host": [
+								"{{baseUrl}}"
+							],
+							"path": [
+								"api",
+								"publico",
+								"presupuestos",
+								"A1B2C3D4"
+							]
+						}
+					},
+					"response": []
+				}
+			]
+		},
+		{
+			"name": "14. Asistente Virtual IA (Público)",
+			"item": [
+				{
+					"name": "Información del Asistente",
+					"request": {
+						"auth": {
+							"type": "noauth"
+						},
+						"method": "GET",
+						"header": [],
+						"url": {
+							"raw": "{{baseUrl}}/api/publico/asistente/info",
+							"host": [
+								"{{baseUrl}}"
+							],
+							"path": [
+								"api",
+								"publico",
+								"asistente",
+								"info"
+							]
+						}
+					},
+					"response": []
+				},
+				{
+					"name": "Chat con Asistente IA",
+					"request": {
+						"auth": {
+							"type": "noauth"
+						},
+						"method": "POST",
+						"header": [
+							{
+								"key": "Content-Type",
+								"value": "application/json"
+							}
+						],
+						"body": {
+							"mode": "raw",
+							"raw": "{\n    \"session_id\": \"demo-session-1\",\n    \"mensaje\": \"¿Tienen martillos disponibles y a qué precio?\"\n}"
+						},
+						"url": {
+							"raw": "{{baseUrl}}/api/publico/asistente/chat",
+							"host": [
+								"{{baseUrl}}"
+							],
+							"path": [
+								"api",
+								"publico",
+								"asistente",
+								"chat"
+							]
+						}
+					},
+					"response": []
+				},
+				{
+					"name": "Consulta por Voz con Asistente IA",
+					"request": {
+						"auth": {
+							"type": "noauth"
+						},
+						"method": "POST",
+						"header": [],
+						"url": {
+							"raw": "{{baseUrl}}/api/publico/asistente/voz",
+							"host": [
+								"{{baseUrl}}"
+							],
+							"path": [
+								"api",
+								"publico",
+								"asistente",
+								"voz"
+							]
+						},
+						"description": "Envía audio (multipart/form-data) para transcripción y respuesta del asistente IA."
+					},
+					"response": []
+				},
+				{
+					"name": "Reiniciar Sesión del Asistente",
+					"request": {
+						"auth": {
+							"type": "noauth"
+						},
+						"method": "POST",
+						"header": [
+							{
+								"key": "Content-Type",
+								"value": "application/json"
+							}
+						],
+						"body": {
+							"mode": "raw",
+							"raw": "{\n    \"session_id\": \"demo-session-1\"\n}"
+						},
+						"url": {
+							"raw": "{{baseUrl}}/api/publico/asistente/reiniciar",
+							"host": [
+								"{{baseUrl}}"
+							],
+							"path": [
+								"api",
+								"publico",
+								"asistente",
+								"reiniciar"
+							]
+						}
+					},
+					"response": []
+				}
+			]
+		},
+		{
+			"name": "15. Reservas de Stock POS (Multi-caja)",
+			"item": [
+				{
+					"name": "Reservar Stock para Carrito",
+					"request": {
+						"method": "POST",
+						"header": [
+							{
+								"key": "Content-Type",
+								"value": "application/json"
+							}
+						],
+						"body": {
+							"mode": "raw",
+							"raw": "{\n    \"carrito_id\": \"pos-caja-1\",\n    \"producto_id\": 1,\n    \"cantidad\": 2\n}"
+						},
+						"url": {
+							"raw": "{{baseUrl}}/api/pos/reservar-stock",
+							"host": [
+								"{{baseUrl}}"
+							],
+							"path": [
+								"api",
+								"pos",
+								"reservar-stock"
+							]
+						}
+					},
+					"response": []
+				},
+				{
+					"name": "Liberar Stock de Carrito",
+					"request": {
+						"method": "POST",
+						"header": [
+							{
+								"key": "Content-Type",
+								"value": "application/json"
+							}
+						],
+						"body": {
+							"mode": "raw",
+							"raw": "{\n    \"carrito_id\": \"pos-caja-1\",\n    \"producto_id\": 1\n}"
+						},
+						"url": {
+							"raw": "{{baseUrl}}/api/pos/liberar-stock",
+							"host": [
+								"{{baseUrl}}"
+							],
+							"path": [
+								"api",
+								"pos",
+								"liberar-stock"
+							]
+						}
+					},
+					"response": []
+				},
+				{
+					"name": "Consultar Stock Disponible Real",
+					"request": {
+						"method": "GET",
+						"header": [],
+						"url": {
+							"raw": "{{baseUrl}}/api/pos/stock-disponible/1",
+							"host": [
+								"{{baseUrl}}"
+							],
+							"path": [
+								"api",
+								"pos",
+								"stock-disponible",
+								"1"
+							]
+						}
+					},
+					"response": []
+				}
+			]
 		}
 	]
 }
