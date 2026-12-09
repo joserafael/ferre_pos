@@ -145,13 +145,25 @@
 
       <div v-if="modoConversacionVoz" class="ai-voice-live-bar">
         <span class="live-dot"></span>
-        <span v-if="escuchando">Escuchando... habla normalmente. Di <strong>"parar la conversación"</strong> para terminar.</span>
-        <span v-else-if="loading">Consultando inventario...</span>
-        <span v-else-if="cargandoVozIdx !== -1 || hablandoIdx !== -1">Respondiendo en voz... (volveré a escuchar al terminar)</span>
+        <span v-if="loading">Consultando inventario...</span>
+        <span v-else-if="cargandoVozIdx !== -1 || hablandoIdx !== -1">
+          Hablando... <strong>puedes hablar para interrumpirme</strong> o decir <strong>"parar la conversación"</strong>.
+        </span>
+        <span v-else-if="escuchando">Escuchando... habla normalmente. Di <strong>"parar la conversación"</strong> para terminar.</span>
         <span v-else>Modo voz activo. Di <strong>"parar la conversación"</strong> para terminar.</span>
-        <button type="button" class="ai-stop-live-btn" @click="detenerModoConversacion">
-          Detener
-        </button>
+        <div class="ai-live-actions">
+          <button
+            v-if="hablandoIdx !== -1 || cargandoVozIdx !== -1"
+            type="button"
+            class="ai-interrupt-live-btn"
+            @click="interrumpirAsistente"
+          >
+            ✋ Interrumpir
+          </button>
+          <button type="button" class="ai-stop-live-btn" @click="detenerModoConversacion">
+            Detener
+          </button>
+        </div>
       </div>
 
       <div v-if="avisoVoz" class="ai-voice-notice">
@@ -223,6 +235,7 @@ const avisoVoz = ref('')
 let recognition = null
 let textoDictadoFinal = ''
 let audioActual = null
+let textoActualVozNormalizado = ''
 let reinicioMicTimer = null
 
 const empresa = ref({
@@ -371,17 +384,64 @@ function detenerVoz() {
   if (soportaSpeechFallback) {
     window.speechSynthesis.cancel()
   }
+  textoActualVozNormalizado = ''
   hablandoIdx.value = -1
   cargandoVozIdx.value = -1
 }
 
-function esComandoPararVoz(texto) {
-  const normalizado = String(texto || '')
+function interrumpirAsistente() {
+  detenerVoz()
+  if (modoConversacionVoz.value && !escuchando.value) {
+    iniciarEscucha(false)
+  }
+}
+
+function normalizarTexto(texto) {
+  return String(texto || '')
     .toLowerCase()
     .normalize('NFD')
     .replace(/[\u0300-\u036f]/g, '')
-    .replace(/[.,!?¡¿]/g, '')
+    .replace(/[.,!?¡¿*#`"']/g, ' ')
+    .replace(/\s+/g, ' ')
     .trim()
+}
+
+function esEcoDelAsistente(textoCapturado) {
+  if (!textoActualVozNormalizado) return false
+  const limpio = normalizarTexto(textoCapturado)
+  if (!limpio) return true
+
+  // Comandos explícitos del usuario nunca se consideran eco
+  if (esComandoPararVoz(limpio) || esComandoInterrumpir(limpio)) {
+    return false
+  }
+
+  // Si la frase capturada aparece literalmente dentro de lo que el asistente está leyendo, es eco
+  if (limpio.length >= 4 && textoActualVozNormalizado.includes(limpio)) {
+    return true
+  }
+
+  // Verificar solapamiento de palabras para descartar eco parcial del altavoz
+  const palabras = limpio.split(' ').filter((w) => w.length >= 3)
+  if (palabras.length >= 2) {
+    const coincidencias = palabras.filter((w) => textoActualVozNormalizado.includes(w)).length
+    if (coincidencias / palabras.length >= 0.75) {
+      return true
+    }
+  }
+
+  return false
+}
+
+function esComandoInterrumpir(texto) {
+  const normalizado = normalizarTexto(texto)
+  return /^(espera|un momento|un segundo|para|detente|silencio|callate|ya|basta|interrumpir|escuchame)$/.test(
+    normalizado
+  )
+}
+
+function esComandoPararVoz(texto) {
+  const normalizado = normalizarTexto(texto)
 
   const patrones = [
     /\b(parar|para|detener|deten|terminar|termina|finalizar|finaliza|cerrar|cierra)\s+(la\s+)?(conversacion|charla|llamada|voz|asistente)\b/,
@@ -422,65 +482,78 @@ function detenerModoConversacion() {
   avisoVoz.value = ''
 }
 
-function programarEscuchaContinua(delayMs = 350) {
+function programarEscuchaContinua(delayMs = 300, permitirMientrasHabla = false) {
   limpiarTimerEscucha()
   if (!modoConversacionVoz.value || !soportaMicrofono || !habilitado.value) return
   reinicioMicTimer = setTimeout(() => {
     reinicioMicTimer = null
+    const ocupadoHablando = !permitirMientrasHabla && (hablandoIdx.value !== -1 || cargandoVozIdx.value !== -1)
     if (
       modoConversacionVoz.value &&
       !loading.value &&
-      hablandoIdx.value === -1 &&
-      cargandoVozIdx.value === -1 &&
+      !ocupadoHablando &&
       !escuchando.value
     ) {
-      iniciarEscucha()
+      iniciarEscucha(false)
     }
   }, delayMs)
 }
 
-function reproducirAudioUrl(url, idx) {
+function reproducirAudioUrl(url, idx, textoOriginal = '') {
   const audio = new Audio(url)
   audioActual = audio
+  textoActualVozNormalizado = normalizarTexto(limpiarTextoParaVoz(textoOriginal))
 
   audio.onplay = () => {
     hablandoIdx.value = idx
+    // Activar escucha en paralelo para permitir interrumpir al asistente mientras habla
+    if (modoConversacionVoz.value && !escuchando.value) {
+      programarEscuchaContinua(250, true)
+    }
   }
   audio.onended = () => {
     if (hablandoIdx.value === idx) hablandoIdx.value = -1
-    if (audioActual === audio) audioActual = null
-    if (modoConversacionVoz.value) {
-      programarEscuchaContinua(350)
+    if (audioActual === audio) {
+      audioActual = null
+      textoActualVozNormalizado = ''
+    }
+    if (modoConversacionVoz.value && !escuchando.value) {
+      programarEscuchaContinua(250, false)
     }
   }
   audio.onerror = () => {
     if (hablandoIdx.value === idx) hablandoIdx.value = -1
-    if (audioActual === audio) audioActual = null
-    if (modoConversacionVoz.value) {
-      programarEscuchaContinua(400)
+    if (audioActual === audio) {
+      audioActual = null
+      textoActualVozNormalizado = ''
+    }
+    if (modoConversacionVoz.value && !escuchando.value) {
+      programarEscuchaContinua(350, false)
     }
   }
 
   hablandoIdx.value = idx
   audio.play().catch(() => {
     if (hablandoIdx.value === idx) hablandoIdx.value = -1
-    if (modoConversacionVoz.value) {
-      programarEscuchaContinua(400)
+    textoActualVozNormalizado = ''
+    if (modoConversacionVoz.value && !escuchando.value) {
+      programarEscuchaContinua(350, false)
     }
   })
 }
 
 function leerConFallbackNavegador(texto, idx) {
   if (!soportaSpeechFallback) {
-    if (modoConversacionVoz.value) programarEscuchaContinua(400)
+    if (modoConversacionVoz.value) programarEscuchaContinua(350, false)
     return
   }
   const limpio = limpiarTextoParaVoz(texto)
   if (!limpio) {
-    if (modoConversacionVoz.value) programarEscuchaContinua(400)
+    if (modoConversacionVoz.value) programarEscuchaContinua(350, false)
     return
   }
 
+  textoActualVozNormalizado = normalizarTexto(limpio)
   const utterance = new SpeechSynthesisUtterance(limpio)
   const voz = seleccionarVozEspanol()
   if (voz) {
@@ -493,17 +566,22 @@ function leerConFallbackNavegador(texto, idx) {
 
   utterance.onstart = () => {
     hablandoIdx.value = idx
+    if (modoConversacionVoz.value && !escuchando.value) {
+      programarEscuchaContinua(250, true)
+    }
   }
   utterance.onend = () => {
     if (hablandoIdx.value === idx) hablandoIdx.value = -1
-    if (modoConversacionVoz.value) {
-      programarEscuchaContinua(350)
+    textoActualVozNormalizado = ''
+    if (modoConversacionVoz.value && !escuchando.value) {
+      programarEscuchaContinua(250, false)
     }
   }
   utterance.onerror = () => {
     if (hablandoIdx.value === idx) hablandoIdx.value = -1
-    if (modoConversacionVoz.value) {
-      programarEscuchaContinua(400)
+    textoActualVozNormalizado = ''
+    if (modoConversacionVoz.value && !escuchando.value) {
+      programarEscuchaContinua(350, false)
     }
   }
 
@@ -517,7 +595,7 @@ async function leerMensaje(texto, idx) {
 
   // Si ya generamos el audio neuronal para este mensaje, reproducirlo al instante
   if (msg?.audioUrl) {
-    reproducirAudioUrl(msg.audioUrl, idx)
+    reproducirAudioUrl(msg.audioUrl, idx, texto)
     return
   }
 
@@ -538,7 +616,7 @@ async function leerMensaje(texto, idx) {
     // Verificar que el usuario no canceló mientras cargaba
     if (cargandoVozIdx.value === idx) {
       cargandoVozIdx.value = -1
-      reproducirAudioUrl(audioUrl, idx)
+      reproducirAudioUrl(audioUrl, idx, texto)
     }
   } catch {
     if (cargandoVozIdx.value === idx) {
@@ -568,11 +646,13 @@ function toggleMicrofono() {
   iniciarEscucha()
 }
 
-function iniciarEscucha() {
+function iniciarEscucha(cortarAudioActual = true) {
   if (!soportaMicrofono || !habilitado.value || !modoConversacionVoz.value) return
 
   detenerMicrofonoSolo()
-  detenerVoz()
+  if (cortarAudioActual) {
+    detenerVoz()
+  }
   textoDictadoFinal = ''
 
   try {
@@ -597,10 +677,23 @@ function iniciarEscucha() {
           interim += transcript
         }
       }
+
+      const capturado = (finalText || interim).trim()
+      if (!capturado) return
+
+      // Si el asistente está hablando, permitir interrupción real (barge-in) ignorando eco propio
+      if (hablandoIdx.value !== -1 || cargandoVozIdx.value !== -1) {
+        if (esEcoDelAsistente(capturado)) {
+          return
+        }
+        // El usuario habló algo distinto al audio del asistente: interrumpir inmediatamente
+        detenerVoz()
+      }
+
       if (finalText.trim()) {
         textoDictadoFinal = finalText.trim()
       }
-      textoInput.value = (finalText || interim).trim()
+      textoInput.value = capturado
     }
 
     recognition.onerror = (event) => {
@@ -609,14 +702,13 @@ function iniciarEscucha() {
         modoConversacionVoz.value = false
         avisoVoz.value = 'Permiso de micrófono denegado. Habilítalo en tu navegador para hablar con el asistente.'
       } else if (event.error === 'no-speech') {
-        // Silencio temporal: si sigue en modo conversación, reanuda escucha suavemente
         if (modoConversacionVoz.value) {
-          programarEscuchaContinua(400)
+          programarEscuchaContinua(350, true)
         }
       } else if (event.error !== 'aborted') {
         avisoVoz.value = 'Hubo una pausa en el micrófono. Reintentando escucha...'
         if (modoConversacionVoz.value) {
-          programarEscuchaContinua(800)
+          programarEscuchaContinua(700, true)
         }
       }
     }
@@ -633,9 +725,16 @@ function iniciarEscucha() {
       if (mensajeVoz) {
         textoInput.value = ''
 
+        // Si por eco residual solo se captó texto del asistente, ignorar y seguir escuchando
+        if ((hablandoIdx.value !== -1 || textoActualVozNormalizado) && esEcoDelAsistente(mensajeVoz)) {
+          programarEscuchaContinua(300, true)
+          return
+        }
+
         if (esComandoPararVoz(mensajeVoz)) {
           modoConversacionVoz.value = false
           avisoVoz.value = ''
+          detenerVoz()
           mensajes.value.push({ role: 'user', text: mensajeVoz })
           const despedida = 'Perfecto, detuve la conversación por voz. Cuando necesites hablar de nuevo, solo presiona el micrófono.'
           mensajes.value.push({ role: 'bot', text: despedida })
@@ -644,11 +743,17 @@ function iniciarEscucha() {
           return
         }
 
+        // Si solo dijo "espera" / "detente", silenciamos al asistente y quedamos escuchando su siguiente frase
+        if (esComandoInterrumpir(mensajeVoz)) {
+          detenerVoz()
+          programarEscuchaContinua(200, false)
+          return
+        }
+
         textoInput.value = mensajeVoz
         enviar(true)
       } else {
-        // Si terminó el ciclo sin voz detectada, seguir escuchando automáticamente
-        programarEscuchaContinua(350)
+        programarEscuchaContinua(300, true)
       }
     }
 
@@ -877,8 +982,29 @@ onBeforeUnmount(() => {
   animation: micPulse 1.1s infinite;
 }
 
-.ai-stop-live-btn {
+.ai-live-actions {
   margin-left: auto;
+  display: flex;
+  align-items: center;
+  gap: 0.45rem;
+}
+
+.ai-interrupt-live-btn {
+  background: #0f172a;
+  color: #ffffff;
+  border: none;
+  border-radius: 6px;
+  padding: 0.25rem 0.65rem;
+  font-size: 0.76rem;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.ai-interrupt-live-btn:hover {
+  background: #1e293b;
+}
+
+.ai-stop-live-btn {
   background: #dc2626;
   color: #ffffff;
   border: none;

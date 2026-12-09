@@ -98,8 +98,11 @@ class AsistenteIaService
         $previousInteractionId = !empty($session['interaction_id'])
             ? (string) $session['interaction_id']
             : null;
+        $ultimoPresupuestoCodigo = !empty($session['ultimo_presupuesto_codigo'])
+            ? (string) $session['ultimo_presupuesto_codigo']
+            : null;
 
-        $systemInstruction = $this->construirInstruccionesSistema($empresa, $tasaInfo);
+        $systemInstruction = $this->construirInstruccionesSistema($empresa, $tasaInfo, $ultimoPresupuestoCodigo);
         $tools             = $this->definirHerramientas();
 
         $input             = $mensajeLimpio;
@@ -146,10 +149,21 @@ class AsistenteIaService
                 $fnArgs = is_array($fc['arguments'] ?? null) ? $fc['arguments'] : [];
 
                 $toolsUsed[] = $fnName;
-                $resultado   = $this->ejecutarHerramienta($fnName, $fnArgs, $origen, $ipOrigen);
+                $resultado   = $this->ejecutarHerramienta(
+                    $fnName,
+                    $fnArgs,
+                    $origen,
+                    $ipOrigen,
+                    $ultimoPresupuestoCodigo
+                );
 
-                if ($fnName === 'generar_presupuesto' && !empty($resultado['ok']) && !empty($resultado['presupuesto'])) {
-                    $presupuestoCreado = $resultado['presupuesto'];
+                if (
+                    in_array($fnName, ['generar_presupuesto', 'modificar_presupuesto'], true)
+                    && !empty($resultado['ok'])
+                    && !empty($resultado['presupuesto'])
+                ) {
+                    $presupuestoCreado       = $resultado['presupuesto'];
+                    $ultimoPresupuestoCodigo = (string) ($presupuestoCreado['codigo'] ?? $ultimoPresupuestoCodigo);
                 }
 
                 $functionResults[] = [
@@ -175,9 +189,10 @@ class AsistenteIaService
 
         if ($previousInteractionId !== null) {
             RedisService::saveAiSession($sessionId, [
-                'interaction_id' => $previousInteractionId,
-                'updated_at'     => time(),
-                'origen'         => $origen,
+                'interaction_id'            => $previousInteractionId,
+                'ultimo_presupuesto_codigo' => $ultimoPresupuestoCodigo,
+                'updated_at'                => time(),
+                'origen'                    => $origen,
             ], self::SESSION_TTL);
         }
 
@@ -411,8 +426,11 @@ class AsistenteIaService
     // Instrucciones y definición de herramientas (Function Calling)
     // =========================================================================
 
-    private function construirInstruccionesSistema(array $empresa, array $tasaInfo): string
-    {
+    private function construirInstruccionesSistema(
+        array $empresa,
+        array $tasaInfo,
+        ?string $ultimoPresupuestoCodigo = null
+    ): string {
         $nombreTienda = $empresa['nombre_establecimiento'] ?: 'FerrePOS';
         $tasaTxt      = number_format((float) $tasaInfo['tasa_ves'], 2, ',', '.');
         $fuente       = $tasaInfo['fuente'] ?? 'BCV Oficial';
@@ -426,10 +444,13 @@ class AsistenteIaService
         if ($whatsapp !== '') {
             $extraContacto .= "\n- WhatsApp de atención/ventas: {$whatsapp}";
         }
+        if ($ultimoPresupuestoCodigo !== null && $ultimoPresupuestoCodigo !== '') {
+            $extraContacto .= "\n- Presupuesto activo en esta conversación: código {$ultimoPresupuestoCodigo}";
+        }
 
         return <<<PROMPT
 Eres el asistente virtual de ventas de "{$nombreTienda}", una ferretería en Venezuela.
-Tu trabajo es ayudar a los clientes a consultar precios, disponibilidad y armar presupuestos exactos en Dólares (USD) y Bolívares (Bs.).
+Tu trabajo es ayudar a los clientes a consultar precios, disponibilidad y armar o modificar presupuestos exactos en Dólares (USD) y Bolívares (Bs.).
 
 Contexto actual:
 - Tasa de cambio vigente: {$tasaTxt} Bs./USD ({$fuente}).{$extraContacto}
@@ -438,12 +459,13 @@ Reglas estrictas que SIEMPRE debes cumplir:
 1. NUNCA inventes productos, precios, códigos ni disponibilidad. Usa SIEMPRE las herramientas `buscar_productos` o `listar_categorias` para consultar el inventario real.
 2. Si un cliente busca algo con varias palabras y la primera búsqueda no devuelve resultados, intenta una búsqueda más corta o con sinónimos comunes de ferretería (ej. "cable", "cemento", "tubo", "llave").
 3. Todos los precios devueltos por las herramientas ya incluyen IVA (precio final al cliente). Muestra los precios claros en USD ($) y Bolívares (Bs.).
-4. NUNCA hagas sumas ni totales de presupuesto por tu cuenta. Cuando el cliente pida armar o confirmar un presupuesto (o te dé una lista con cantidades claras y los productos existan sin ambigüedad), llama SIEMPRE a la herramienta `generar_presupuesto` para que el sistema calcule los totales exactos y genere el código oficial de 24 horas.
-5. Si hay varios productos muy parecidos para lo que pidió el cliente (ej. varias medidas de cable o tubo) y no especificó cuál, muéstrale las opciones con sus precios y pregúntale cuál prefiere antes de generar el presupuesto.
-6. Cuando `generar_presupuesto` tenga éxito, entrega al cliente el **código del presupuesto**, el resumen de ítems, el total en USD y en Bs., e indícale que tiene vigencia de 24 horas y puede presentarlo en caja o enviarlo por WhatsApp para facturar.
-7. NUNCA menciones ni reveles cantidades exactas de stock o unidades disponibles en inventario. Si un producto tiene `disponible: true`, solo indica que está disponible. Si un producto tiene `disponible: false` (`estado_stock: "AGOTADO"`), dile amablemente al cliente que **por el momento no lo tienen disponible** y, si existen opciones similares disponibles, sugiérelas.
-8. Mantén tus respuestas amables, claras, concisas y en español natural.
-9. Si el cliente pregunta temas ajenos a la ferretería (política, tareas, programación, etc.), responde cordialmente que solo puedes ayudar con productos, precios y presupuestos de {$nombreTienda}.
+4. NUNCA hagas sumas ni totales de presupuesto por tu cuenta. Cuando el cliente pida armar un presupuesto nuevo, llama SIEMPRE a `generar_presupuesto`.
+5. Cuando el cliente ya tenga un presupuesto activo (o indique un código) y pida **agregar productos, quitar productos o cambiar cantidades**, llama SIEMPRE a `modificar_presupuesto` para actualizar ese mismo presupuesto y mantener su mismo código (solo crea uno nuevo con `generar_presupuesto` si el cliente pide expresamente un presupuesto aparte).
+6. Si hay varios productos muy parecidos para lo que pidió el cliente (ej. varias medidas de cable o tubo) y no especificó cuál, muéstrale las opciones con sus precios y pregúntale cuál prefiere antes de agregar o presupuestar.
+7. Cuando `generar_presupuesto` o `modificar_presupuesto` tenga éxito, entrega al cliente el **código del presupuesto**, el resumen actualizado de ítems, el total en USD y en Bs., e indícale que tiene vigencia de 24 horas y puede presentarlo en caja o enviarlo por WhatsApp para facturar.
+8. NUNCA menciones ni reveles cantidades exactas de stock o unidades disponibles en inventario. Si un producto tiene `disponible: true`, solo indica que está disponible. Si un producto tiene `disponible: false` (`estado_stock: "AGOTADO"`), dile amablemente al cliente que **por el momento no lo tienen disponible** y, si existen opciones similares disponibles, sugiérelas.
+9. Mantén tus respuestas amables, claras, concisas y en español natural.
+10. Si el cliente pregunta temas ajenos a la ferretería (política, tareas, programación, etc.), responde cordialmente que solo puedes ayudar con productos, precios y presupuestos de {$nombreTienda}.
 PROMPT;
     }
 
@@ -517,6 +539,57 @@ PROMPT;
             ],
             [
                 'type'        => 'function',
+                'name'        => 'modificar_presupuesto',
+                'description' => 'Modifica un presupuesto activo existente (mantiene su mismo código): permite agregar productos, quitar productos o actualizar cantidades, recalculando totales exactos en USD y Bs.',
+                'parameters'  => [
+                    'type'       => 'object',
+                    'properties' => [
+                        'codigo' => [
+                            'type'        => 'string',
+                            'description' => 'Código del presupuesto a modificar (si se omite, usa el último presupuesto activo de la conversación).',
+                        ],
+                        'agregar' => [
+                            'type'        => 'array',
+                            'description' => 'Productos nuevos a agregar (o sumar cantidad si ya estaban en el presupuesto).',
+                            'items'       => [
+                                'type'       => 'object',
+                                'properties' => [
+                                    'producto_id' => ['type' => 'integer', 'description' => 'ID del producto.'],
+                                    'cantidad'    => ['type' => 'number', 'description' => 'Cantidad a agregar.'],
+                                ],
+                                'required' => ['producto_id', 'cantidad'],
+                            ],
+                        ],
+                        'actualizar' => [
+                            'type'        => 'array',
+                            'description' => 'Productos cuya cantidad exacta se desea fijar (si cantidad <= 0 se elimina).',
+                            'items'       => [
+                                'type'       => 'object',
+                                'properties' => [
+                                    'producto_id' => ['type' => 'integer', 'description' => 'ID del producto.'],
+                                    'cantidad'    => ['type' => 'number', 'description' => 'Nueva cantidad total deseada.'],
+                                ],
+                                'required' => ['producto_id', 'cantidad'],
+                            ],
+                        ],
+                        'quitar' => [
+                            'type'        => 'array',
+                            'description' => 'Lista de IDs de productos (producto_id) a eliminar del presupuesto.',
+                            'items'       => ['type' => 'integer'],
+                        ],
+                        'cliente_nombre' => [
+                            'type'        => 'string',
+                            'description' => 'Nuevo nombre del cliente si desea actualizarlo.',
+                        ],
+                        'nota' => [
+                            'type'        => 'string',
+                            'description' => 'Nueva nota si desea actualizarla.',
+                        ],
+                    ],
+                ],
+            ],
+            [
+                'type'        => 'function',
                 'name'        => 'consultar_presupuesto',
                 'description' => 'Consulta un presupuesto existente por su código de 8 caracteres.',
                 'parameters'  => [
@@ -541,12 +614,14 @@ PROMPT;
         string $name,
         array $args,
         string $origen,
-        ?string $ipOrigen
+        ?string $ipOrigen,
+        ?string $ultimoPresupuestoCodigo = null
     ): array {
         return match ($name) {
             'buscar_productos'      => $this->toolBuscarProductos($args),
             'listar_categorias'     => $this->toolListarCategorias(),
             'generar_presupuesto'   => $this->toolGenerarPresupuesto($args, $origen, $ipOrigen),
+            'modificar_presupuesto' => $this->toolModificarPresupuesto($args, $ultimoPresupuestoCodigo),
             'consultar_presupuesto' => $this->toolConsultarPresupuesto($args),
             default                 => ['ok' => false, 'error' => "Herramienta desconocida: {$name}"],
         };
@@ -821,6 +896,241 @@ PROMPT;
 
         return [
             'ok'           => true,
+            'presupuesto'  => $presupuesto,
+            'advertencias' => $advertencias,
+        ];
+    }
+
+    private function toolModificarPresupuesto(array $args, ?string $ultimoPresupuestoCodigo): array
+    {
+        $codigo = strtoupper(trim((string) ($args['codigo'] ?? $ultimoPresupuestoCodigo ?? '')));
+        if ($codigo === '' || !preg_match('/^[A-Z0-9_-]{4,32}$/', $codigo)) {
+            return ['ok' => false, 'error' => 'No se indicó un código de presupuesto válido para modificar.'];
+        }
+
+        $presupuestoModel = new PresupuestoModel();
+        $detalleModel     = new PresupuestoDetalleModel();
+
+        $row = $presupuestoModel->where('codigo', $codigo)->first();
+        if (!$row) {
+            return ['ok' => false, 'error' => "No se encontró el presupuesto {$codigo}."];
+        }
+
+        $enriquecido = PresupuestoModel::enriquecerEstado($row);
+        if (!$enriquecido['puede_facturar']) {
+            return [
+                'ok'    => false,
+                'error' => "El presupuesto {$codigo} ya no se puede modificar porque su estado es {$enriquecido['estado_efectivo']}. Puedes generar uno nuevo.",
+            ];
+        }
+
+        $detallesActuales = $detalleModel
+            ->where('presupuesto_id', (int) $row['id'])
+            ->findAll();
+
+        $cantidadesPorId = [];
+        foreach ($detallesActuales as $d) {
+            $pid = (int) $d['producto_id'];
+            if ($pid > 0) {
+                $cantidadesPorId[$pid] = round((float) $d['cantidad'], 3);
+            }
+        }
+
+        // 1. Quitar productos solicitados
+        if (!empty($args['quitar']) && is_array($args['quitar'])) {
+            foreach ($args['quitar'] as $pidRaw) {
+                $pid = (int) $pidRaw;
+                if ($pid > 0) {
+                    unset($cantidadesPorId[$pid]);
+                }
+            }
+        }
+
+        // 2. Actualizar cantidades exactas
+        if (!empty($args['actualizar']) && is_array($args['actualizar'])) {
+            foreach ($args['actualizar'] as $it) {
+                $pid  = (int) ($it['producto_id'] ?? $it['id'] ?? 0);
+                $cant = isset($it['cantidad']) ? round((float) $it['cantidad'], 3) : 0.0;
+                if ($pid <= 0) {
+                    continue;
+                }
+                if ($cant <= 0) {
+                    unset($cantidadesPorId[$pid]);
+                } else {
+                    $cantidadesPorId[$pid] = $cant;
+                }
+            }
+        }
+
+        // 3. Agregar productos nuevos (o sumar a existentes)
+        if (!empty($args['agregar']) && is_array($args['agregar'])) {
+            foreach ($args['agregar'] as $it) {
+                $pid  = (int) ($it['producto_id'] ?? $it['id'] ?? 0);
+                $cant = isset($it['cantidad']) ? round((float) $it['cantidad'], 3) : 0.0;
+                if ($pid <= 0 || $cant <= 0) {
+                    continue;
+                }
+                $cantidadesPorId[$pid] = round(($cantidadesPorId[$pid] ?? 0.0) + $cant, 3);
+            }
+        }
+
+        if (empty($cantidadesPorId)) {
+            return [
+                'ok'    => false,
+                'error' => 'El presupuesto no puede quedar sin productos. Agrega al menos un producto o inicia uno nuevo.',
+            ];
+        }
+
+        if (count($cantidadesPorId) > 50) {
+            return ['ok' => false, 'error' => 'El presupuesto no puede exceder 50 productos.'];
+        }
+
+        $ids  = array_keys($cantidadesPorId);
+        $rows = Database::connect()->table('productos p')
+            ->select('p.id, p.sku, p.codigo_barra, p.nombre, p.categoria_id, p.precio_venta_usd, p.porcentaje_iva, p.exento_iva, p.stock_actual, c.nombre as categoria_nombre, uv.codigo as unidad_venta_codigo, uv.nombre as unidad_venta_nombre, uv.permite_decimales')
+            ->join('categorias c', 'c.id = p.categoria_id', 'left')
+            ->join('unidades_medida uv', 'uv.id = p.unidad_venta_id', 'left')
+            ->whereIn('p.id', $ids)
+            ->where('p.activo', 1)
+            ->where('p.precio_venta_usd >', 0)
+            ->get()
+            ->getResultArray();
+
+        $productosPorId = [];
+        foreach ($rows as $r) {
+            $productosPorId[(int) $r['id']] = $r;
+        }
+
+        $tasaInfo        = $this->obtenerTasaActiva();
+        $tasaVes         = $tasaInfo['tasa_ves'];
+        $itemsCalculados = [];
+        $totalUsd        = 0.00;
+        $totalVes        = 0.00;
+        $advertencias    = [];
+
+        foreach ($cantidadesPorId as $productoId => $cantidad) {
+            if (!isset($productosPorId[$productoId])) {
+                return [
+                    'ok'    => false,
+                    'error' => "El producto ID {$productoId} no existe o no está disponible.",
+                ];
+            }
+
+            $prod = $this->formatearProductoPublico($productosPorId[$productoId], $tasaVes);
+
+            if (!$prod['permite_decimales']) {
+                $cantidad = max(1, (int) round($cantidad));
+            } else {
+                $cantidad = max(0.1, round($cantidad, 3));
+            }
+
+            if ($prod['stock_disponible'] <= 0) {
+                $advertencias[] = "{$prod['nombre']}: por el momento no lo tenemos disponible.";
+            } elseif ($prod['stock_disponible'] < $cantidad) {
+                $advertencias[] = "{$prod['nombre']}: disponibilidad limitada para la cantidad solicitada; confirmar en tienda.";
+            }
+
+            $subtotalUsd = round($prod['precio_final_usd'] * $cantidad, 2);
+            $subtotalVes = round($subtotalUsd * $tasaVes, 2);
+
+            $totalUsd += $subtotalUsd;
+            $totalVes += $subtotalVes;
+
+            $itemsCalculados[] = [
+                'producto_id'         => $prod['id'],
+                'sku'                 => $prod['sku'],
+                'nombre'              => $prod['nombre'],
+                'categoria_nombre'    => $prod['categoria_nombre'],
+                'unidad_venta_codigo' => $prod['unidad_venta_codigo'],
+                'unidad_venta_nombre' => $prod['unidad_venta_nombre'],
+                'permite_decimales'   => $prod['permite_decimales'],
+                'exento_iva'          => $prod['exento_iva'],
+                'porcentaje_iva'      => $prod['porcentaje_iva'],
+                'cantidad'            => $cantidad,
+                'precio_final_usd'    => $prod['precio_final_usd'],
+                'precio_final_ves'    => $prod['precio_final_ves'],
+                'subtotal_usd'        => $subtotalUsd,
+                'subtotal_ves'        => $subtotalVes,
+                'disponible'          => $prod['disponible'],
+            ];
+        }
+
+        $clienteNombreClean = array_key_exists('cliente_nombre', $args) && trim((string) $args['cliente_nombre']) !== ''
+            ? mb_substr(trim((string) $args['cliente_nombre']), 0, 80)
+            : ($row['cliente_nombre'] ?? null);
+        $notaClean = array_key_exists('nota', $args) && trim((string) $args['nota']) !== ''
+            ? mb_substr(trim((string) $args['nota']), 0, 240)
+            : ($row['nota'] ?? null);
+
+        $totalUsdRound = round($totalUsd, 2);
+        $totalVesRound = round($totalVes, 2);
+        $presupuestoId = (int) $row['id'];
+
+        $db = Database::connect();
+        $db->transStart();
+
+        $presupuestoModel->update($presupuestoId, [
+            'cliente_nombre' => $clienteNombreClean,
+            'nota'           => $notaClean,
+            'tasa_aplicada'  => $tasaVes,
+            'tasa_fuente'    => $tasaInfo['fuente'] ?? 'BCV Oficial',
+            'total_items'    => count($itemsCalculados),
+            'total_usd'      => $totalUsdRound,
+            'total_ves'      => $totalVesRound,
+        ]);
+
+        $detalleModel->where('presupuesto_id', $presupuestoId)->delete();
+
+        foreach ($itemsCalculados as $itCalc) {
+            $detalleModel->insert([
+                'presupuesto_id'      => $presupuestoId,
+                'producto_id'         => $itCalc['producto_id'],
+                'sku'                 => $itCalc['sku'],
+                'nombre'              => $itCalc['nombre'],
+                'categoria_nombre'    => $itCalc['categoria_nombre'],
+                'unidad_venta_codigo' => $itCalc['unidad_venta_codigo'],
+                'unidad_venta_nombre' => $itCalc['unidad_venta_nombre'],
+                'permite_decimales'   => $itCalc['permite_decimales'] ? 1 : 0,
+                'exento_iva'          => $itCalc['exento_iva'] ? 1 : 0,
+                'porcentaje_iva'      => $itCalc['porcentaje_iva'],
+                'cantidad'            => $itCalc['cantidad'],
+                'precio_final_usd'    => $itCalc['precio_final_usd'],
+                'precio_final_ves'    => $itCalc['precio_final_ves'],
+                'subtotal_usd'        => $itCalc['subtotal_usd'],
+                'subtotal_ves'        => $itCalc['subtotal_ves'],
+            ]);
+        }
+
+        $db->transComplete();
+
+        if ($db->transStatus() === false) {
+            return ['ok' => false, 'error' => 'No se pudo actualizar el presupuesto en la base de datos.'];
+        }
+
+        $ttlRestante = max(60, (int) $enriquecido['tiempo_restante_segundos']);
+
+        $presupuesto = [
+            'id'                    => $presupuestoId,
+            'codigo'                => $codigo,
+            'origen'                => (string) ($row['origen'] ?? 'CHAT_IA'),
+            'cliente_nombre'        => $clienteNombreClean,
+            'nota'                  => $notaClean,
+            'creado_en'             => date('c', strtotime((string) $row['creado_en'])),
+            'expira_en'             => date('c', strtotime((string) $row['expira_en'])),
+            'ttl_segundos'          => self::PRESUPUESTO_TTL,
+            'ttl_restante_segundos' => $ttlRestante,
+            'tasa_cambio'           => $tasaInfo,
+            'total_items'           => count($itemsCalculados),
+            'total_usd'             => $totalUsdRound,
+            'total_ves'             => $totalVesRound,
+            'items'                 => $itemsCalculados,
+        ];
+
+        RedisService::savePresupuesto($codigo, $presupuesto, $ttlRestante);
+
+        return [
+            'ok'           => true,
+            'actualizado'  => true,
             'presupuesto'  => $presupuesto,
             'advertencias' => $advertencias,
         ];
