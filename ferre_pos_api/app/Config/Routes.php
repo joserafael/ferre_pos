@@ -27,6 +27,12 @@ $routes->group('api', ['namespace' => 'App\Controllers\Api'], static function (R
     $routes->post('publico/presupuestos', 'CatalogoPublicoController::crearPresupuesto');
     $routes->get('publico/presupuestos/(:segment)', 'CatalogoPublicoController::verPresupuesto/$1');
 
+    // Asistente virtual IA público (Google Gemini API + consulta real a inventario/presupuestos)
+    $routes->get('publico/asistente/info', 'AsistentePublicoController::info');
+    $routes->post('publico/asistente/chat', 'AsistentePublicoController::chat');
+    $routes->post('publico/asistente/voz', 'AsistentePublicoController::voz');
+    $routes->post('publico/asistente/reiniciar', 'AsistentePublicoController::reiniciar');
+
     // Endpoints accesibles para CAJERO y ADMIN (solo consulta para vender y registro de venta/cliente)
     $routes->group('', ['filter' => 'jwt'], static function (RouteCollection $routes) {
         $routes->get('auth/me', 'AuthController::me');

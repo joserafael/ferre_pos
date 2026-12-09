@@ -12,8 +12,15 @@ import PresupuestosView from '@/views/PresupuestosView.vue'
 import CajerosView from '@/views/CajerosView.vue'
 import CajaView from '@/views/CajaView.vue'
 import ConfiguracionView from '@/views/ConfiguracionView.vue'
+import AsistenteView from '@/views/AsistenteView.vue'
 
 const routes = [
+  {
+    path: '/asistente',
+    name: 'asistente',
+    component: AsistenteView,
+    meta: { public: true }
+  },
   {
     path: '/login',
     name: 'login',

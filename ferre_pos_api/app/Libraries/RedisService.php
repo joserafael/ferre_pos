@@ -745,4 +745,80 @@ class RedisService
             return 0;
         }
     }
+
+    // =========================================================================
+    // CASO H: Sesiones del Asistente IA (Web / WhatsApp)
+    // =========================================================================
+
+    public static function getAiSession(string $sessionId): ?array
+    {
+        $redis = self::getClient();
+        if (!$redis) {
+            return null;
+        }
+
+        $clean = preg_replace('/[^a-zA-Z0-9_-]/', '', $sessionId);
+        if ($clean === '') {
+            return null;
+        }
+
+        $key = self::PREFIX . 'ai:session:' . $clean;
+
+        try {
+            $raw = $redis->get($key);
+            if ($raw === false || $raw === null) {
+                return null;
+            }
+            $decoded = json_decode($raw, true);
+            return is_array($decoded) ? $decoded : null;
+        } catch (Throwable $e) {
+            self::log('warning', 'Redis getAiSession error: ' . $e->getMessage());
+            return null;
+        }
+    }
+
+    public static function saveAiSession(string $sessionId, array $data, int $ttlSeconds = 1800): bool
+    {
+        $redis = self::getClient();
+        if (!$redis) {
+            return false;
+        }
+
+        $clean = preg_replace('/[^a-zA-Z0-9_-]/', '', $sessionId);
+        if ($clean === '') {
+            return false;
+        }
+
+        $key = self::PREFIX . 'ai:session:' . $clean;
+
+        try {
+            return (bool) $redis->setex($key, $ttlSeconds, json_encode($data, JSON_UNESCAPED_UNICODE));
+        } catch (Throwable $e) {
+            self::log('warning', 'Redis saveAiSession error: ' . $e->getMessage());
+            return false;
+        }
+    }
+
+    public static function deleteAiSession(string $sessionId): bool
+    {
+        $redis = self::getClient();
+        if (!$redis) {
+            return true;
+        }
+
+        $clean = preg_replace('/[^a-zA-Z0-9_-]/', '', $sessionId);
+        if ($clean === '') {
+            return true;
+        }
+
+        $key = self::PREFIX . 'ai:session:' . $clean;
+
+        try {
+            $redis->del($key);
+            return true;
+        } catch (Throwable $e) {
+            self::log('warning', 'Redis deleteAiSession error: ' . $e->getMessage());
+            return false;
+        }
+    }
 }
