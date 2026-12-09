@@ -48,7 +48,8 @@
           :class="['ai-row', msg.role === 'user' ? 'ai-row-user' : 'ai-row-bot']"
         >
           <div :class="['ai-bubble', msg.role === 'user' ? 'ai-bubble-user' : 'ai-bubble-bot']">
-            <div class="ai-text">{{ msg.text }}</div>
+            <div v-if="msg.role === 'bot'" class="ai-text ai-md" v-html="renderMarkdown(msg.text)"></div>
+            <div v-else class="ai-text">{{ msg.text }}</div>
 
             <div v-if="msg.role === 'bot'" class="ai-msg-audio-bar">
               <button
@@ -267,6 +268,104 @@ function formatNumber(val) {
     minimumFractionDigits: 2,
     maximumFractionDigits: 2
   })
+}
+
+function escapeHtml(str) {
+  return String(str || '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;')
+}
+
+function formatInlineMarkdown(escapedText) {
+  return escapedText
+    .replace(/`([^`]+)`/g, '<code class="ai-md-code">$1</code>')
+    .replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>')
+    .replace(/__([^_]+)__/g, '<strong>$1</strong>')
+    .replace(/(^|[^*])\*([^*\n]+)\*/g, '$1<em>$2</em>')
+}
+
+function renderMarkdown(texto) {
+  const safe = escapeHtml(texto).replace(/\r\n?/g, '\n')
+  const lines = safe.split('\n')
+  const html = []
+  let listType = null // 'ul' | 'ol' | null
+  let paragraphLines = []
+
+  const flushParagraph = () => {
+    if (!paragraphLines.length) return
+    html.push(`<p>${paragraphLines.map(formatInlineMarkdown).join('<br>')}</p>`)
+    paragraphLines = []
+  }
+
+  const closeList = () => {
+    if (!listType) return
+    html.push(`</${listType}>`)
+    listType = null
+  }
+
+  for (const rawLine of lines) {
+    const trimmed = rawLine.trim()
+
+    if (trimmed === '') {
+      flushParagraph()
+      closeList()
+      continue
+    }
+
+    // Separadores horizontales (--- o ***)
+    if (/^[-*_]{3,}$/.test(trimmed)) {
+      flushParagraph()
+      closeList()
+      html.push('<hr class="ai-md-hr">')
+      continue
+    }
+
+    // Encabezados (#, ##, ###, ####)
+    const headingMatch = trimmed.match(/^#{1,6}\s+(.+)$/)
+    if (headingMatch) {
+      flushParagraph()
+      closeList()
+      html.push(`<h4 class="ai-md-h">${formatInlineMarkdown(headingMatch[1])}</h4>`)
+      continue
+    }
+
+    // Lista con viñetas (* , - , • )
+    const ulMatch = trimmed.match(/^(?:[-*•])\s+(.+)$/)
+    if (ulMatch) {
+      flushParagraph()
+      if (listType !== 'ul') {
+        closeList()
+        html.push('<ul>')
+        listType = 'ul'
+      }
+      html.push(`<li>${formatInlineMarkdown(ulMatch[1])}</li>`)
+      continue
+    }
+
+    // Lista numerada (1. , 2. )
+    const olMatch = trimmed.match(/^\d+[.)]\s+(.+)$/)
+    if (olMatch) {
+      flushParagraph()
+      if (listType !== 'ol') {
+        closeList()
+        html.push('<ol>')
+        listType = 'ol'
+      }
+      html.push(`<li>${formatInlineMarkdown(olMatch[1])}</li>`)
+      continue
+    }
+
+    closeList()
+    paragraphLines.push(trimmed)
+  }
+
+  flushParagraph()
+  closeList()
+
+  return html.join('')
 }
 
 async function scrollToBottom() {
@@ -1109,6 +1208,58 @@ onBeforeUnmount(() => {
   white-space: pre-wrap;
   word-break: break-word;
   line-height: 1.5;
+}
+
+.ai-md {
+  white-space: normal;
+}
+
+.ai-md :deep(p) {
+  margin: 0 0 0.55rem 0;
+}
+
+.ai-md :deep(p:last-child) {
+  margin-bottom: 0;
+}
+
+.ai-md :deep(.ai-md-h) {
+  font-size: 0.96rem;
+  font-weight: 700;
+  color: #0f172a;
+  margin: 0.75rem 0 0.35rem 0;
+}
+
+.ai-md :deep(.ai-md-h:first-child) {
+  margin-top: 0;
+}
+
+.ai-md :deep(ul),
+.ai-md :deep(ol) {
+  margin: 0.35rem 0 0.6rem 1.2rem;
+  padding: 0;
+}
+
+.ai-md :deep(li) {
+  margin-bottom: 0.28rem;
+}
+
+.ai-md :deep(li:last-child) {
+  margin-bottom: 0;
+}
+
+.ai-md :deep(.ai-md-code) {
+  font-family: 'JetBrains Mono', monospace;
+  font-size: 0.85em;
+  background: #f1f5f9;
+  color: #0f172a;
+  padding: 0.1rem 0.35rem;
+  border-radius: 5px;
+}
+
+.ai-md :deep(.ai-md-hr) {
+  border: none;
+  border-top: 1px solid var(--border-color);
+  margin: 0.65rem 0;
 }
 
 .ai-quote-card {
