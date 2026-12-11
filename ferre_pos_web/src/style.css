@@ -271,3 +271,43 @@ table.data-table tr:hover td {
     grid-template-columns: 1fr;
   }
 }
+
+@media print {
+  .no-print {
+    display: none !important;
+  }
+
+  body {
+    background: #ffffff !important;
+  }
+
+  body * {
+    visibility: hidden;
+  }
+
+  .print-comprobante-backdrop,
+  .print-comprobante-box,
+  .print-comprobante-box * {
+    visibility: visible;
+  }
+
+  .print-comprobante-backdrop {
+    position: fixed !important;
+    inset: 0 !important;
+    background: #ffffff !important;
+    backdrop-filter: none !important;
+    padding: 0.5cm !important;
+    display: block !important;
+  }
+
+  .print-comprobante-box {
+    box-shadow: none !important;
+    border: none !important;
+    max-height: none !important;
+    overflow: visible !important;
+    padding: 0 !important;
+    margin: 0 auto !important;
+    width: 100% !important;
+    max-width: 100% !important;
+  }
+}

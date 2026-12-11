@@ -70,6 +70,13 @@ Sistema completo de Ponto de Venda (PDV / POS), controle de estoque com suporte 
 - Durante o turno, o sistema calcula em tempo real o dinheiro esperado em gaveta (`Fundo Inicial + Vendas em Dinheiro - Trocos`) e o resumo por forma de pagamento.
 - No encerramento do turno, o operador informa a contagem física em USD e VES para gerar o comprovante de fechamento e auditar sobras ou faltas.
 
+### 6. Faturamento Fiscal Legal SENIAT (Venezuela — SNAT/2024/000102 e SNAT/2024/000121)
+- **Arquitetura Strategy (`app/Libraries/Fiscal/`):** Delega a emissão fiscal a uma **Imprenta Digital Autorizada** via API REST (The Factory HKA, Unidigital, CG Imprenta ou REST genérica) ou a uma **Impressora Fiscal homologada** via Spooler HTTP local (TFHKA, Bixolon, Hasar), sem conexão direta aos servidores do SENIAT.
+- **Modo Sandbox / Simulador integrado:** Permite testar todo o fluxo fiscal (número de fatura fiscal, número de controle, serial de máquina fiscal e nota de crédito) sem credenciais de produção.
+- **Controle flexível:** Ativável em **Ajustes do Estabelecimento** (`configuracion_empresa`) com opção de permitir ao caixa escolher por venda no PDV entre `Nota / No Fiscal`, `Imprenta Digital` e `Impresora Fiscal`.
+- **Tributação em VES e IGTF (3%):** Calcula `base_imponible_ves`, `monto_exento_ves`, `monto_iva_ves` e **IGTF (3%)** em tempo real exclusivamente sobre a parcela paga em divisas/cripto (`EFECTIVO_USD`, `ZELLE`, `BINANCE`), não incidindo sobre métodos em Bolívares.
+- **Validação fiscal e anulação:** Exige RIF/Cédula no formato venezuelano (`^[VEJPG]-[0-9]{7,9}(-[0-9])?$`), Razão Social, Endereço Fiscal e Telefone do cliente (com limite opcional para Consumidor Final). Ao anular uma fatura fiscal emitida, gera obrigatoriamente uma **Nota de Crédito Fiscal** antes de estornar o Kardex, além de suportar reenvio administrativo para emissões com `estado_fiscal = ERROR`.
+
 ---
 
 ## Capturas de Tela
@@ -122,22 +129,22 @@ ferre_pos/
 │       └── prod.conf                        # Nginx de produção (Vue SPA em / + FastCGI /api)
 ├── ferre_pos_api/                           # Backend RESTful API em CodeIgniter 4
 │   ├── app/
-│   │   ├── Controllers/Api/                 # Auth, Caja, Cajero, Catalogo, Categoria, Cliente, Dashboard, Inventario, Pos, Producto, TasaCambio, Venta
+│   │   ├── Controllers/Api/                 # Auth, Caja, Cajero, Catalogo, Categoria, Cliente, Configuracion, Dashboard, Inventario, Pos, Presupuesto, Producto, TasaCambio, Venta
 │   │   ├── Database/
-│   │   │   ├── Migrations/                  # Esquema completo MySQL 8 InnoDB
+│   │   │   ├── Migrations/                  # Esquema completo MySQL 8 InnoDB (inclui suporte fiscal SENIAT)
 │   │   │   └── Seeds/                       # Carga inicial (InitialFerrePosSeeder)
 │   │   ├── Filters/                         # JwtAuthFilter (blacklist Redis), CorsFilter e RateLimitFilter
-│   │   ├── Libraries/                       # JwtLib (HS256) e RedisService (phpredis + Predis)
+│   │   ├── Libraries/                       # JwtLib (HS256), RedisService, AsistenteIaService e Fiscal/ (Strategy SENIAT)
 │   │   └── Models/                          # Modelos de dados e paginação
 │   └── composer.json                        # Dependências PHP (CodeIgniter 4 + predis/predis)
 ├── ferre_pos_web/                           # Frontend SPA em Vue 3 + Vite + Pinia
 │   ├── src/
-│   │   ├── components/                      # Componentes reutilizáveis (PaginationBar, ProductAutocomplete)
+│   │   ├── components/                      # Componentes reutilizáveis (EmpresaFacturaHeader, PaginationBar, ProductAutocomplete)
 │   │   ├── layouts/                         # Layout principal com barra superior de taxa ativa
 │   │   ├── router/                          # Rotas protegidas da aplicação
 │   │   ├── services/                        # Cliente HTTP Axios com interceptores JWT
-│   │   ├── stores/                          # Stores Pinia (auth, tasa, pos, caja)
-│   │   └── views/                           # Login, Pos, Caja, Productos, Categorias, Inventario, Ventas, Cajeros, Dashboard
+│   │   ├── stores/                          # Stores Pinia (auth, tasa, pos, caja, config)
+│   │   └── views/                           # Login, Pos, Caja, Productos, Categorias, Inventario, Ventas, Presupuestos, Configuracion, Cajeros, Dashboard
 │   └── vite.config.js                       # Configuração do Vite e proxy de desenvolvimento
 ├── Dockerfile.php                           # Imagem PHP-FPM para desenvolvimento
 ├── Dockerfile.php.prod                      # Imagem PHP 8.6-FPM otimizada para produção (Composer --no-dev + migração automática)
@@ -163,7 +170,8 @@ O banco relacional `ferre_pos_db` é composto pelas seguintes tabelas:
 - `caja_sesiones`: Turnos de abertura e fechamento de caixa, fundos iniciais, dinheiro esperado, contagem física e diferenças.
 - `entradas_inventario` e `entrada_detalles`: Cabeçalho e itens de compras de fornecedores em USD ou VES.
 - `movimientos_inventario`: Kardex imutável com saldo anterior, quantidade, saldo resultante e custos unitários nas duas moedas.
-- `ventas`, `venta_detalles` e `venta_pagos`: Notas/vendas emitidas (vinculadas a `caja_sesion_id`), itens vendidos e detalhamento dos pagamentos mistos.
+- `ventas`, `venta_detalles` e `venta_pagos`: Notas/vendas emitidas (vinculadas a `caja_sesion_id`), colunas fiscais SENIAT (`tipo_emision`, `estado_fiscal`, `numero_factura_fiscal`, `numero_control_fiscal`, `serial_maquina_fiscal`, `numero_nota_credito_fiscal`, bases/impostos em VES, IGTF 3% e auditoria JSON), itens vendidos e detalhamento dos pagamentos mistos.
+- `configuracion_empresa`: Dados fiscais do estabelecimento (Razão Social, RIF, endereço) e parâmetros do módulo fiscal SENIAT (modo ativo, Imprenta Digital, Impressora Fiscal, Sandbox e IGTF).
 
 ---
 
@@ -224,6 +232,9 @@ MYSQL_PASSWORD=sua_senha_segura_mysql
 MYSQL_ROOT_PASSWORD=sua_senha_segura_root
 JWT_SECRET=sua_chave_jwt_aleatoria_com_pelo_menos_32_caracteres
 JWT_TTL=86400
+# Opcional — fallback de variáveis fiscais SENIAT (também configurável via UI em Ajustes)
+FISCAL_DRIVER=none
+FISCAL_SANDBOX=true
 ```
 
 ### Passo a passo resumido no Coolify
@@ -251,9 +262,9 @@ JWT_TTL=86400
 - `GET /api/inventario/entradas` | `GET /api/inventario/entradas/{id}` | `POST /api/inventario/entradas`: Registro e consulta paginada de compras de fornecedores com conversão de unidades.
 - `POST /api/inventario/ajustes`: Ajustes positivos e negativos de estoque.
 - `GET /api/inventario/kardex`: Consulta paginada do Kardex imutável com filtros por produto, tipo e busca (`?page=&per_page=&q=`).
-- `GET /api/ventas` | `GET /api/ventas/{id}` | `POST /api/ventas` | `POST /api/ventas/{id}/anular`: Emissão de vendas bimonetárias com pagamento misto, trava distribuída no Redis e estorno automático no Kardex.
+- `GET /api/ventas` | `GET /api/ventas/{id}` | `POST /api/ventas` | `POST /api/ventas/{id}/anular` | `POST /api/ventas/{id}/reintentar-fiscal`: Emissão de vendas bimonetárias (No Fiscal ou Fiscal SENIAT com IGTF 3%), trava distribuída no Redis, Nota de Crédito Fiscal na anulação com estorno no Kardex e reenvio fiscal em caso de erro.
 - `GET /api/presupuestos` | `GET /api/presupuestos/{id_o_codigo}` | `PUT /api/presupuestos/{id_o_codigo}` | `POST /api/presupuestos/{id_o_codigo}/preparar-facturacion`: Gestão de orçamentos web (listagem, detalhe, edição de itens, atualização de taxa com renovação de 24h e envio ao PDV).
-- `GET /api/configuracion/empresa` | `PUT /api/configuracion/empresa`: Consulta e atualização dos dados fiscais do estabelecimento.
+- `GET /api/configuracion/empresa` | `PUT /api/configuracion/empresa` | `POST /api/configuracion/fiscal/probar`: Consulta e atualização dos dados do estabelecimento, configuração do modo fiscal SENIAT e teste de conectividade com o provedor fiscal.
 - `GET /api/cajeros` | `POST /api/cajeros` | `PUT /api/cajeros/{id}` | `GET /api/cajeros/{id}/ventas` | `POST /api/cajeros/{id}/revocar-sesiones`: Gestão de operadores, histórico e revogação em massa de sessões JWT.
 - `GET /api/publico/productos` | `GET /api/publico/productos/{id}` | `GET /api/publico/categorias` | `GET /api/publico/captcha` | `POST /api/publico/presupuestos` | `GET /api/publico/presupuestos/{codigo}`: Catálogo público de leitura e geração de orçamentos web com validade de 24h.
 - `GET /api/publico/asistente/info` | `POST /api/publico/asistente/chat` | `POST /api/publico/asistente/voz` | `POST /api/publico/asistente/reiniciar`: Assistente virtual IA público (Google Gemini) integrado ao estoque e orçamentos.

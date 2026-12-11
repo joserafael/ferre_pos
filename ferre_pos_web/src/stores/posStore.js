@@ -14,6 +14,7 @@ export const usePosStore = defineStore('pos', () => {
   const clienteDireccion = ref('')
   const clienteEstadoBusqueda = ref('') // '' | 'encontrado' | 'nuevo'
   const descuentoUsd = ref(0)
+  const tipoEmision = ref('NO_FISCAL') // 'NO_FISCAL' | 'IMPRENTA_DIGITAL' | 'IMPRESORA_FISCAL'
   const presupuestoOrigen = ref(null) // { id, codigo, cliente_nombre, nota, expira_en }
   const presupuestoAdvertencias = ref([])
 
@@ -142,6 +143,22 @@ export const usePosStore = defineStore('pos', () => {
     return Number(sum.toFixed(2))
   })
 
+  const baseImponibleUsd = computed(() => {
+    const sum = items.value.reduce((acc, item) => {
+      if (Number(item.producto.exento_iva) === 1 || Number(item.producto.porcentaje_iva || 0) <= 0) return acc
+      return acc + Number((item.cantidad * Number(item.producto.precio_venta_usd)).toFixed(2))
+    }, 0)
+    return Number(sum.toFixed(2))
+  })
+
+  const montoExentoUsd = computed(() => {
+    const sum = items.value.reduce((acc, item) => {
+      if (Number(item.producto.exento_iva) !== 1 && Number(item.producto.porcentaje_iva || 0) > 0) return acc
+      return acc + Number((item.cantidad * Number(item.producto.precio_venta_usd)).toFixed(2))
+    }, 0)
+    return Number(sum.toFixed(2))
+  })
+
   const impuestoUsd = computed(() => {
     const sum = items.value.reduce((acc, item) => {
       if (Number(item.producto.exento_iva) === 1) return acc
@@ -158,6 +175,8 @@ export const usePosStore = defineStore('pos', () => {
   })
 
   const subtotalVes = computed(() => tasaStore.aBolivares(subtotalUsd.value))
+  const baseImponibleVes = computed(() => tasaStore.aBolivares(baseImponibleUsd.value))
+  const montoExentoVes = computed(() => tasaStore.aBolivares(montoExentoUsd.value))
   const impuestoVes = computed(() => tasaStore.aBolivares(impuestoUsd.value))
   const descuentoVes = computed(() => tasaStore.aBolivares(descuentoUsd.value))
   const totalVes = computed(() => tasaStore.aBolivares(totalUsd.value))
@@ -172,12 +191,17 @@ export const usePosStore = defineStore('pos', () => {
     clienteDireccion,
     clienteEstadoBusqueda,
     descuentoUsd,
+    tipoEmision,
     presupuestoOrigen,
     presupuestoAdvertencias,
     subtotalUsd,
+    baseImponibleUsd,
+    montoExentoUsd,
     impuestoUsd,
     totalUsd,
     subtotalVes,
+    baseImponibleVes,
+    montoExentoVes,
     impuestoVes,
     descuentoVes,
     totalVes,

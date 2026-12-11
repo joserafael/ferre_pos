@@ -98,8 +98,9 @@ $routes->group('api', ['namespace' => 'App\Controllers\Api'], static function (R
         $routes->post('inventario/ajustes', 'InventarioController::crearAjuste');
         $routes->get('inventario/kardex', 'InventarioController::kardex');
 
-        // Anulación de facturas
+        // Anulación y reintento fiscal de facturas
         $routes->post('ventas/(:num)/anular', 'VentaController::anular/$1');
+        $routes->post('ventas/(:num)/reintentar-fiscal', 'VentaController::reintentarFiscal/$1');
 
         // Presupuestos Web (exclusivo de ADMINISTRADOR: vigencia 24h y envío a facturación en POS)
         $routes->get('presupuestos', 'PresupuestoController::index');
@@ -114,7 +115,8 @@ $routes->group('api', ['namespace' => 'App\Controllers\Api'], static function (R
         $routes->get('cajeros/(:num)/ventas', 'CajeroController::ventas/$1');
         $routes->post('cajeros/(:num)/revocar-sesiones', 'CajeroController::revocarSesiones/$1');
 
-        // Ajustes / Configuración del establecimiento (solo ADMIN)
+        // Ajustes / Configuración del establecimiento y modo fiscal SENIAT (solo ADMIN)
         $routes->put('configuracion/empresa', 'ConfiguracionController::actualizarEmpresa');
+        $routes->post('configuracion/fiscal/probar', 'ConfiguracionController::probarFiscal');
     });
 });

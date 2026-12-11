@@ -10,6 +10,19 @@ const DEFAULT_EMPRESA = {
   direccion: '',
   email: '',
   whatsapp: '',
+  modo_fiscal_activo: false,
+  tipo_emision_default: 'NO_FISCAL',
+  permitir_elegir_modo_pos: true,
+  fiscal_sandbox: true,
+  imprenta_proveedor: 'THE_FACTORY_HKA',
+  imprenta_api_url: '',
+  imprenta_api_token: '',
+  imprenta_api_token_configurado: false,
+  impresora_spooler_url: 'http://127.0.0.1:8123',
+  impresora_serial: '',
+  igtf_activo: true,
+  igtf_porcentaje: 3.0,
+  limite_consumidor_final_ves: 0.0,
   updated_at: null
 }
 
@@ -52,11 +65,16 @@ export const useConfigStore = defineStore('config', () => {
     }
   }
 
+  async function probarConexionFiscal(payload) {
+    return api.post('/configuracion/fiscal/probar', payload)
+  }
+
   return {
     empresa,
     cargando,
     guardando,
     fetchEmpresa,
-    actualizarEmpresa
+    actualizarEmpresa,
+    probarConexionFiscal
   }
 })

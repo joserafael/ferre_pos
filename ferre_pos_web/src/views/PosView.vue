@@ -4,11 +4,16 @@ import api from '@/services/api'
 import { useTasaStore } from '@/stores/tasaStore'
 import { usePosStore } from '@/stores/posStore'
 import { useCajaStore } from '@/stores/cajaStore'
+import { useConfigStore } from '@/stores/configStore'
+import { formatFechaHoraEs } from '@/utils/fecha'
 import EmpresaFacturaHeader from '@/components/EmpresaFacturaHeader.vue'
 
 const tasaStore = useTasaStore()
 const posStore = usePosStore()
 const cajaStore = useCajaStore()
+const configStore = useConfigStore()
+
+const METODOS_IGTF = ['EFECTIVO_USD', 'ZELLE', 'BINANCE']
 
 const aperturaRapida = ref({ monto_apertura_usd: 0, monto_apertura_ves: 0 })
 const abriendoCaja = ref(false)
@@ -121,11 +126,19 @@ async function cargarDatosPos() {
   try {
     const [resMet] = await Promise.all([
       api.get('/metodos-pago'),
-      cajaStore.cargarCajaActual()
+      cajaStore.cargarCajaActual(),
+      configStore.fetchEmpresa()
     ])
     metodosPago.value = resMet.data || []
     if (metodosPago.value.length && !metodoSeleccionadoId.value) {
       metodoSeleccionadoId.value = metodosPago.value[0].id
+    }
+    if (!configStore.empresa.modo_fiscal_activo) {
+      posStore.tipoEmision = 'NO_FISCAL'
+    } else if (!configStore.empresa.permitir_elegir_modo_pos) {
+      posStore.tipoEmision = configStore.empresa.tipo_emision_default || 'IMPRENTA_DIGITAL'
+    } else if (posStore.tipoEmision === 'NO_FISCAL' && configStore.empresa.tipo_emision_default !== 'NO_FISCAL') {
+      posStore.tipoEmision = configStore.empresa.tipo_emision_default
     }
   } finally {
     cargando.value = false
@@ -271,6 +284,20 @@ function clickProducto(prod, cant = 1, limpiarDespues = false) {
   }
 }
 
+const esModoFiscal = computed(
+  () => Boolean(configStore.empresa.modo_fiscal_activo) && posStore.tipoEmision !== 'NO_FISCAL'
+)
+
+const puedeElegirModoFiscal = computed(
+  () => Boolean(configStore.empresa.modo_fiscal_activo) && Boolean(configStore.empresa.permitir_elegir_modo_pos)
+)
+
+const igtfPorcentaje = computed(() => Number(configStore.empresa.igtf_porcentaje ?? 3.0))
+
+const igtfActivo = computed(
+  () => esModoFiscal.value && Boolean(configStore.empresa.igtf_activo) && igtfPorcentaje.value > 0
+)
+
 const metodoSeleccionadoObj = computed(() =>
   metodosPago.value.find((m) => m.id === Number(metodoSeleccionadoId.value))
 )
@@ -280,19 +307,85 @@ const totalPagadoEquivalenteUsd = computed(() => {
   return Number(sum.toFixed(2))
 })
 
+const totalPagadoDivisasUsd = computed(() => {
+  const sum = pagosActuales.value.reduce((acc, p) => {
+    if (METODOS_IGTF.includes(String(p.codigo || '').toUpperCase())) {
+      return acc + Number(p.monto_equivalente_usd)
+    }
+    return acc
+  }, 0)
+  return Number(sum.toFixed(2))
+})
+
+const baseIgtfUsd = computed(() => {
+  if (!igtfActivo.value || totalPagadoDivisasUsd.value <= 0) return 0
+  return Number(Math.min(totalPagadoDivisasUsd.value, posStore.totalUsd).toFixed(2))
+})
+
+const montoIgtfUsd = computed(() => {
+  if (baseIgtfUsd.value <= 0) return 0
+  return Number((baseIgtfUsd.value * (igtfPorcentaje.value / 100)).toFixed(2))
+})
+
+const baseIgtfVes = computed(() => tasaStore.aBolivares(baseIgtfUsd.value))
+const montoIgtfVes = computed(() => {
+  if (baseIgtfVes.value <= 0) return 0
+  return Number((baseIgtfVes.value * (igtfPorcentaje.value / 100)).toFixed(2))
+})
+
+const totalFinalConIgtfUsd = computed(() =>
+  Number((posStore.totalUsd + montoIgtfUsd.value).toFixed(2))
+)
+
+const totalFinalConIgtfVes = computed(() =>
+  Number((posStore.totalVes + montoIgtfVes.value).toFixed(2))
+)
+
 const restantePorPagarUsd = computed(() => {
-  const diff = posStore.totalUsd - totalPagadoEquivalenteUsd.value
+  const diff = totalFinalConIgtfUsd.value - totalPagadoEquivalenteUsd.value
   return diff > 0.009 ? Number(diff.toFixed(2)) : 0
 })
 
 const restantePorPagarVes = computed(() => tasaStore.aBolivares(restantePorPagarUsd.value))
 
 const excedenteCambioUsd = computed(() => {
-  const diff = totalPagadoEquivalenteUsd.value - posStore.totalUsd
+  const diff = totalPagadoEquivalenteUsd.value - totalFinalConIgtfUsd.value
   return diff > 0.009 ? Number(diff.toFixed(2)) : 0
 })
 
 const excedenteCambioVes = computed(() => tasaStore.aBolivares(excedenteCambioUsd.value))
+
+function seleccionarTipoEmision(modo) {
+  posStore.tipoEmision = modo
+  if (modo !== 'NO_FISCAL') {
+    mostrarCamposCliente.value = true
+  }
+}
+
+function normalizarDocumentoFiscal(raw) {
+  const limpio = String(raw || '')
+    .trim()
+    .toUpperCase()
+    .replace(/[\s.]+/g, '')
+  if (!limpio) return ''
+
+  // Solo dígitos (6 a 9) -> asumir Cédula venezolana V-XXXXXXXX
+  if (/^[0-9]{6,9}$/.test(limpio)) {
+    return `V-${limpio}`
+  }
+
+  const m = limpio.match(/^([VEJPG])-?([0-9]{6,9})(?:-?([0-9]))?$/)
+  if (m) {
+    const [, prefijo, digitos, dv] = m
+    if (dv) return `${prefijo}-${digitos}-${dv}`
+    if ((prefijo === 'J' || prefijo === 'G') && digitos.length === 9) {
+      return `${prefijo}-${digitos.slice(0, 8)}-${digitos.slice(8)}`
+    }
+    return `${prefijo}-${digitos}`
+  }
+
+  return limpio
+}
 
 async function abrirCheckoutMultipago() {
   alertaError.value = ''
@@ -301,12 +394,34 @@ async function abrirCheckoutMultipago() {
     return
   }
   if (!posStore.clienteDocumento.trim()) {
-    alertaError.value = 'Debe ingresar la Cédula o RIF del cliente (único campo obligatorio).'
+    alertaError.value = 'Debe ingresar la Cédula o RIF del cliente (campo obligatorio).'
     return
   }
   if (!posStore.clienteEstadoBusqueda) {
     await buscarClientePorDocumento(true)
   }
+
+  if (esModoFiscal.value) {
+    const doc = normalizarDocumentoFiscal(posStore.clienteDocumento)
+    const limiteCf = Number(configStore.empresa.limite_consumidor_final_ves || 0)
+    const esCfPermitido = limiteCf > 0 && posStore.totalVes <= limiteCf && doc === 'V-00000000'
+
+    if (!esCfPermitido) {
+      if (!/^[VEJPG]-[0-9]{6,9}(-[0-9])?$/.test(doc)) {
+        alertaError.value =
+          'Factura Fiscal SENIAT: el RIF/Cédula debe tener formato venezolano (ej. V-12345678, V12345678, 12345678 o J-12345678-9).'
+        return
+      }
+      posStore.clienteDocumento = doc
+      if (!posStore.clienteNombre.trim() || !posStore.clienteDireccion.trim() || !posStore.clienteTelefono.trim()) {
+        mostrarCamposCliente.value = true
+        alertaError.value =
+          'Factura Fiscal SENIAT: complete Razón Social/Nombre, Teléfono y Dirección Fiscal del cliente.'
+        return
+      }
+    }
+  }
+
   pagosActuales.value = []
   referenciaPagoInput.value = ''
   vueltoUsdInput.value = 0
@@ -323,7 +438,13 @@ function autocompletarMontoRestante() {
   const m = metodoSeleccionadoObj.value
   if (!m) return
   if (m.moneda === 'USD') {
-    montoPagoInput.value = restantePorPagarUsd.value > 0 ? restantePorPagarUsd.value.toFixed(2) : ''
+    let sugeridoUsd = restantePorPagarUsd.value
+    if (sugeridoUsd > 0 && igtfActivo.value && METODOS_IGTF.includes(String(m.codigo || '').toUpperCase())) {
+      const baseRestanteIgtf = Math.max(0, Number((posStore.totalUsd - baseIgtfUsd.value).toFixed(2)))
+      const igtfAdicional = Number((Math.min(sugeridoUsd, baseRestanteIgtf) * (igtfPorcentaje.value / 100)).toFixed(2))
+      sugeridoUsd = Number((sugeridoUsd + igtfAdicional).toFixed(2))
+    }
+    montoPagoInput.value = sugeridoUsd > 0 ? sugeridoUsd.toFixed(2) : ''
   } else {
     montoPagoInput.value = restantePorPagarVes.value > 0 ? restantePorPagarVes.value.toFixed(2) : ''
   }
@@ -394,6 +515,7 @@ async function confirmarFacturaBimonetaria() {
       descuento_usd: Number(posStore.descuentoUsd || 0),
       vuelto_usd: Number(vueltoUsdInput.value || 0),
       vuelto_ves: Number(vueltoVesInput.value || 0),
+      tipo_emision: esModoFiscal.value ? posStore.tipoEmision : 'NO_FISCAL',
       presupuesto_id: posStore.presupuestoOrigen?.id || null,
       items: posStore.items.map((i) => ({
         producto_id: i.producto.id,
@@ -419,6 +541,10 @@ async function confirmarFacturaBimonetaria() {
   } finally {
     procesandoVenta.value = false
   }
+}
+
+function imprimirComprobante() {
+  window.print()
 }
 </script>
 
@@ -623,6 +749,58 @@ async function confirmarFacturaBimonetaria() {
         </button>
       </div>
 
+      <!-- Selector de Modo Fiscal SENIAT (visible cuando el módulo fiscal está activo en Ajustes) -->
+      <div v-if="configStore.empresa.modo_fiscal_activo" class="fiscal-mode-bar">
+        <div style="display: flex; justify-content: space-between; align-items: center; gap: 0.4rem; margin-bottom: 0.35rem">
+          <span style="font-size: 0.72rem; font-weight: 800; color: #0f172a">
+            🏛️ EMISIÓN FISCAL SENIAT
+          </span>
+          <span v-if="configStore.empresa.fiscal_sandbox" class="badge badge-amber" style="font-size: 0.65rem">
+            SANDBOX
+          </span>
+        </div>
+
+        <div v-if="puedeElegirModoFiscal" class="fiscal-mode-pills">
+          <button
+            type="button"
+            class="fiscal-pill"
+            :class="{ active: posStore.tipoEmision === 'NO_FISCAL' }"
+            @click="seleccionarTipoEmision('NO_FISCAL')"
+          >
+            Nota / No Fiscal
+          </button>
+          <button
+            type="button"
+            class="fiscal-pill"
+            :class="{ active: posStore.tipoEmision === 'IMPRENTA_DIGITAL' }"
+            @click="seleccionarTipoEmision('IMPRENTA_DIGITAL')"
+          >
+            Imprenta Digital
+          </button>
+          <button
+            type="button"
+            class="fiscal-pill"
+            :class="{ active: posStore.tipoEmision === 'IMPRESORA_FISCAL' }"
+            @click="seleccionarTipoEmision('IMPRESORA_FISCAL')"
+          >
+            Impresora Fiscal
+          </button>
+        </div>
+
+        <div v-else style="font-size: 0.76rem; color: #334155">
+          Modo fijo configurado:
+          <strong>
+            {{
+              posStore.tipoEmision === 'IMPRENTA_DIGITAL'
+                ? 'Imprenta Digital (SNAT/2024/000102)'
+                : posStore.tipoEmision === 'IMPRESORA_FISCAL'
+                  ? 'Impresora Fiscal (SNAT/2024/000121)'
+                  : 'No Fiscal'
+            }}
+          </strong>
+        </div>
+      </div>
+
       <!-- Banner si el carrito proviene de un Presupuesto Web -->
       <div
         v-if="posStore.presupuestoOrigen"
@@ -729,7 +907,11 @@ async function confirmarFacturaBimonetaria() {
         <div v-if="mostrarCamposCliente" class="client-optional-fields">
           <div class="grid-2" style="gap: 0.5rem; margin-bottom: 0.5rem">
             <div>
-              <label class="form-label" style="font-size: 0.72rem">Nombre / Razón Social (Opcional)</label>
+              <label class="form-label" style="font-size: 0.72rem">
+                Nombre / Razón Social
+                <span v-if="esModoFiscal" style="color: var(--danger)">*</span>
+                <span v-else>(Opcional)</span>
+              </label>
               <input
                 v-model="posStore.clienteNombre"
                 type="text"
@@ -738,7 +920,11 @@ async function confirmarFacturaBimonetaria() {
               />
             </div>
             <div>
-              <label class="form-label" style="font-size: 0.72rem">Teléfono (Opcional)</label>
+              <label class="form-label" style="font-size: 0.72rem">
+                Teléfono
+                <span v-if="esModoFiscal" style="color: var(--danger)">*</span>
+                <span v-else>(Opcional)</span>
+              </label>
               <input
                 v-model="posStore.clienteTelefono"
                 type="text"
@@ -759,7 +945,11 @@ async function confirmarFacturaBimonetaria() {
               />
             </div>
             <div>
-              <label class="form-label" style="font-size: 0.72rem">Dirección (Opcional)</label>
+              <label class="form-label" style="font-size: 0.72rem">
+                Dirección Fiscal
+                <span v-if="esModoFiscal" style="color: var(--danger)">*</span>
+                <span v-else>(Opcional)</span>
+              </label>
               <input
                 v-model="posStore.clienteDireccion"
                 type="text"
@@ -876,20 +1066,44 @@ async function confirmarFacturaBimonetaria() {
       <div class="modal-box" style="max-width: 780px">
         <div class="modal-header">
           <div>
-            <h3>Cobro Multipago Bimonetario (USD / VES)</h3>
+            <h3>
+              Cobro Multipago Bimonetario (USD / VES)
+              <span v-if="esModoFiscal" class="badge badge-usd" style="margin-left: 0.4rem; font-size: 0.7rem">
+                🏛️ {{ posStore.tipoEmision === 'IMPRENTA_DIGITAL' ? 'Imprenta Digital' : 'Impresora Fiscal' }}
+              </span>
+            </h3>
             <div style="font-size: 0.8rem; color: var(--text-muted)">
               Tasa congelada para esta factura: <strong class="mono">Bs. {{ tasaStore.tasaVes.toFixed(4) }} / $1</strong>
+              <span v-if="igtfActivo"> · IGTF {{ igtfPorcentaje.toFixed(2) }}% aplicable a divisas/cripto</span>
             </div>
           </div>
           <button class="btn btn-outline btn-sm" @click="modalPago = false">✕</button>
         </div>
 
+        <!-- Desglose dinámico de IGTF 3% en tiempo real -->
+        <div
+          v-if="igtfActivo && montoIgtfUsd > 0"
+          style="background: #fffbeb; border: 1px solid #fcd34d; border-radius: 8px; padding: 0.65rem 0.85rem; margin-bottom: 0.9rem; display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 0.5rem; font-size: 0.82rem"
+        >
+          <div>
+            <strong style="color: #92400e">🧾 IGTF ({{ igtfPorcentaje.toFixed(2) }}%) sobre pagos en divisas:</strong>
+            <span class="mono" style="margin-left: 0.4rem; color: #78350f">
+              Base {{ tasaStore.formatUsd(baseIgtfUsd) }} ({{ tasaStore.formatVes(baseIgtfVes) }})
+            </span>
+          </div>
+          <div class="mono" style="font-weight: 800; color: #b45309">
+            + {{ tasaStore.formatUsd(montoIgtfUsd) }} · {{ tasaStore.formatVes(montoIgtfVes) }}
+          </div>
+        </div>
+
         <!-- Resumen de saldos -->
         <div class="grid-3" style="margin-bottom: 1rem">
           <div class="card" style="background: #f8fafc; padding: 0.85rem">
-            <div style="font-size: 0.72rem; color: var(--text-muted); font-weight: 700">TOTAL FACTURA</div>
-            <div class="mono" style="font-size: 1.2rem; font-weight: 800">{{ tasaStore.formatUsd(posStore.totalUsd) }}</div>
-            <div class="mono" style="font-size: 0.85rem; color: var(--ves-blue)">{{ tasaStore.formatVes(posStore.totalVes) }}</div>
+            <div style="font-size: 0.72rem; color: var(--text-muted); font-weight: 700">
+              {{ montoIgtfUsd > 0 ? 'TOTAL FACTURA + IGTF' : 'TOTAL FACTURA' }}
+            </div>
+            <div class="mono" style="font-size: 1.2rem; font-weight: 800">{{ tasaStore.formatUsd(totalFinalConIgtfUsd) }}</div>
+            <div class="mono" style="font-size: 0.85rem; color: var(--ves-blue)">{{ tasaStore.formatVes(totalFinalConIgtfVes) }}</div>
           </div>
 
           <div class="card" style="background: var(--usd-bg); padding: 0.85rem">
@@ -1026,18 +1240,44 @@ async function confirmarFacturaBimonetaria() {
     </div>
 
     <!-- Modal Comprobante de Factura Emitida -->
-    <div v-if="facturaEmitida" class="modal-backdrop" @click.self="facturaEmitida = null">
-      <div class="modal-box" style="max-width: 520px">
-        <div class="modal-header">
-          <h3>🧾 Comprobante Fiscal Bimonetario</h3>
+    <div v-if="facturaEmitida" class="modal-backdrop print-comprobante-backdrop" @click.self="facturaEmitida = null">
+      <div class="modal-box print-comprobante-box" style="max-width: 520px">
+        <div class="modal-header no-print">
+          <div>
+            <h3>
+              {{
+                facturaEmitida.tipo_emision && facturaEmitida.tipo_emision !== 'NO_FISCAL'
+                  ? '🏛️ Factura Fiscal SENIAT'
+                  : '🧾 Comprobante de Venta Bimonetario'
+              }}
+            </h3>
+            <div v-if="facturaEmitida.tipo_emision && facturaEmitida.tipo_emision !== 'NO_FISCAL'" style="display: flex; gap: 0.35rem; margin-top: 0.25rem; flex-wrap: wrap">
+              <span :class="['badge', facturaEmitida.estado_fiscal === 'EMITIDA' ? 'badge-usd' : 'badge-danger']">
+                {{ facturaEmitida.estado_fiscal }}
+              </span>
+              <span class="badge badge-ves">{{ facturaEmitida.tipo_emision }}</span>
+              <span v-if="facturaEmitida.respuesta_fiscal_raw?.emision?.sandbox" class="badge badge-amber">
+                SANDBOX
+              </span>
+            </div>
+          </div>
           <button class="btn btn-outline btn-sm" @click="facturaEmitida = null">✕</button>
         </div>
 
         <div class="mono" style="background: #f8fafc; padding: 1rem; border-radius: 8px; border: 1px dashed #cbd5e1">
           <EmpresaFacturaHeader style="margin-bottom: 0.5rem" />
           <div style="text-align: center; margin-bottom: 0.75rem">
-            Factura: <strong>{{ facturaEmitida.numero_factura }}</strong><br />
-            Fecha: {{ facturaEmitida.created_at }}<br />
+            Factura Interna: <strong>{{ facturaEmitida.numero_factura }}</strong><br />
+            <span v-if="facturaEmitida.numero_factura_fiscal">
+              Factura Fiscal: <strong>{{ facturaEmitida.numero_factura_fiscal }}</strong><br />
+            </span>
+            <span v-if="facturaEmitida.numero_control_fiscal">
+              Nro. Control SENIAT: <strong>{{ facturaEmitida.numero_control_fiscal }}</strong><br />
+            </span>
+            <span v-if="facturaEmitida.serial_maquina_fiscal">
+              Serial Máquina Fiscal: <strong>{{ facturaEmitida.serial_maquina_fiscal }}</strong><br />
+            </span>
+            Fecha: {{ formatFechaHoraEs(facturaEmitida.created_at) }}<br />
             Cédula / RIF: <strong>{{ facturaEmitida.cliente_documento }}</strong><br />
             <span v-if="facturaEmitida.cliente_nombre">Cliente: {{ facturaEmitida.cliente_nombre }}<br /></span>
             <span v-if="facturaEmitida.cliente_telefono">Tel: {{ facturaEmitida.cliente_telefono }}<br /></span>
@@ -1047,20 +1287,61 @@ async function confirmarFacturaBimonetaria() {
           <hr style="border: none; border-top: 1px dashed #cbd5e1; margin: 0.5rem 0" />
           <div v-for="d in facturaEmitida.detalles" :key="d.id" style="display: flex; justify-content: space-between; font-size: 0.8rem; margin-bottom: 0.25rem">
             <span>{{ Number(d.cantidad) }} {{ d.unidad_codigo }} x {{ d.producto_nombre }}</span>
-            <span>{{ tasaStore.formatUsd(d.subtotal_usd) }}</span>
+            <span>{{ tasaStore.formatVes(d.subtotal_ves) }}</span>
           </div>
           <hr style="border: none; border-top: 1px dashed #cbd5e1; margin: 0.5rem 0" />
-          <div style="display: flex; justify-content: space-between; font-weight: 700">
-            <span>TOTAL USD:</span>
-            <span>{{ tasaStore.formatUsd(facturaEmitida.total_usd) }}</span>
+          <div style="font-size: 0.78rem; color: #334155">
+            <div v-if="Number(facturaEmitida.monto_exento_ves) > 0" style="display: flex; justify-content: space-between">
+              <span>EXENTO (E):</span>
+              <span>{{ tasaStore.formatVes(facturaEmitida.monto_exento_ves) }}</span>
+            </div>
+            <div style="display: flex; justify-content: space-between">
+              <span>BASE IMPONIBLE (Bs.):</span>
+              <span>{{ tasaStore.formatVes(facturaEmitida.base_imponible_ves) }}</span>
+            </div>
+            <div style="display: flex; justify-content: space-between">
+              <span>IVA 16% (Bs.):</span>
+              <span>{{ tasaStore.formatVes(facturaEmitida.monto_iva_ves || facturaEmitida.impuesto_ves) }}</span>
+            </div>
+            <div v-if="Number(facturaEmitida.monto_igtf_ves) > 0" style="display: flex; justify-content: space-between; color: #b45309; font-weight: 700">
+              <span>IGTF 3% (Base {{ tasaStore.formatVes(facturaEmitida.base_igtf_ves) }}):</span>
+              <span>{{ tasaStore.formatVes(facturaEmitida.monto_igtf_ves) }}</span>
+            </div>
           </div>
+          <hr style="border: none; border-top: 1px dashed #cbd5e1; margin: 0.5rem 0" />
           <div style="display: flex; justify-content: space-between; font-weight: 700; color: var(--ves-blue)">
-            <span>TOTAL BOLÍVARES:</span>
+            <span>TOTAL BOLÍVARES (VES):</span>
             <span>{{ tasaStore.formatVes(facturaEmitida.total_ves) }}</span>
+          </div>
+          <div style="display: flex; justify-content: space-between; font-weight: 700; font-size: 0.84rem">
+            <span>EQUIVALENTE USD (REF. BCV):</span>
+            <span>{{ tasaStore.formatUsd(facturaEmitida.total_usd) }}</span>
           </div>
         </div>
 
-        <div style="display: flex; justify-content: flex-end; margin-top: 1rem">
+        <div
+          v-if="facturaEmitida.estado_fiscal === 'ERROR'"
+          class="badge badge-danger no-print"
+          style="width: 100%; padding: 0.55rem; margin-top: 0.75rem; font-size: 0.78rem"
+        >
+          ⚠️ {{ facturaEmitida.respuesta_fiscal_raw?.mensaje || 'Error de emisión fiscal. Puede reintentar desde Historial de Facturas.' }}
+        </div>
+
+        <div class="no-print" style="display: flex; justify-content: space-between; gap: 0.5rem; margin-top: 1rem; flex-wrap: wrap">
+          <div style="display: flex; gap: 0.45rem">
+            <a
+              v-if="facturaEmitida.url_pdf_fiscal"
+              :href="facturaEmitida.url_pdf_fiscal"
+              target="_blank"
+              rel="noopener noreferrer"
+              class="btn btn-dark btn-sm"
+            >
+              📄 Descargar PDF Fiscal
+            </a>
+            <button type="button" class="btn btn-outline btn-sm" @click="imprimirComprobante">
+              🖨️ Imprimir Comprobante
+            </button>
+          </div>
           <button class="btn btn-primary" @click="facturaEmitida = null">Listo · Nueva Venta</button>
         </div>
       </div>
@@ -1323,6 +1604,38 @@ async function confirmarFacturaBimonetaria() {
   margin-bottom: 0.75rem;
   padding-bottom: 0.65rem;
   border-bottom: 1px solid var(--border-color);
+}
+
+.fiscal-mode-bar {
+  background: #f0fdf4;
+  border: 1px solid #bbf7d0;
+  border-radius: 8px;
+  padding: 0.55rem 0.65rem;
+  margin-bottom: 0.7rem;
+}
+
+.fiscal-mode-pills {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 0.3rem;
+}
+
+.fiscal-pill {
+  padding: 0.35rem 0.4rem;
+  font-size: 0.72rem;
+  font-weight: 700;
+  border-radius: 6px;
+  border: 1px solid #cbd5e1;
+  background: #ffffff;
+  color: #334155;
+  cursor: pointer;
+  transition: all 0.12s;
+}
+
+.fiscal-pill.active {
+  background: #0f172a;
+  color: #ffffff;
+  border-color: #0f172a;
 }
 
 .client-box {

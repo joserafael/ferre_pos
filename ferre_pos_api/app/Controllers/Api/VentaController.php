@@ -2,9 +2,11 @@
 
 namespace App\Controllers\Api;
 
+use App\Libraries\Fiscal\FiscalFactory;
 use App\Libraries\RedisService;
 use App\Models\CajaSesionModel;
 use App\Models\ClienteModel;
+use App\Models\EmpresaConfigModel;
 use App\Models\MetodoPagoModel;
 use App\Models\MovimientoInventarioModel;
 use App\Models\PresupuestoModel;
@@ -18,15 +20,85 @@ use CodeIgniter\HTTP\ResponseInterface;
 
 class VentaController extends ApiController
 {
+    private const METODOS_IGTF = ['EFECTIVO_USD', 'ZELLE', 'BINANCE'];
+
+    /**
+     * Normaliza y formatea una Cédula o RIF venezolano para facturación fiscal SENIAT.
+     * Acepta entradas como: "12345678", "V12345678", "V-12.345.678", "J401234567", "J-40123456-7".
+     */
+    private static function normalizarDocumentoFiscal(string $raw): string
+    {
+        $limpio = strtoupper(preg_replace('/[\s.]+/', '', trim($raw)));
+        if ($limpio === '') {
+            return '';
+        }
+
+        // Solo dígitos (6 a 9) -> asumir Cédula venezolana V-XXXXXXXX
+        if (preg_match('/^[0-9]{6,9}$/', $limpio)) {
+            return 'V-' . $limpio;
+        }
+
+        // Prefijo V/E/J/P/G con o sin guiones
+        if (preg_match('/^([VEJPG])-?([0-9]{6,9})(?:-?([0-9]))?$/', $limpio, $m)) {
+            $prefijo = $m[1];
+            $digitos = $m[2];
+            $dv      = $m[3] ?? '';
+
+            if ($dv !== '') {
+                return "{$prefijo}-{$digitos}-{$dv}";
+            }
+
+            // RIF jurídico/gubernamental de 9 dígitos sin último guión (ej. J401234567 -> J-40123456-7)
+            if (in_array($prefijo, ['J', 'G'], true) && strlen($digitos) === 9) {
+                return $prefijo . '-' . substr($digitos, 0, 8) . '-' . substr($digitos, 8, 1);
+            }
+
+            return "{$prefijo}-{$digitos}";
+        }
+
+        return $limpio;
+    }
+
+    private function formatearVentaFiscal(array &$v): void
+    {
+        $v['id']                 = (int) $v['id'];
+        $v['tasa_aplicada']      = (float) $v['tasa_aplicada'];
+        $v['subtotal_usd']       = (float) $v['subtotal_usd'];
+        $v['impuesto_usd']       = (float) $v['impuesto_usd'];
+        $v['descuento_usd']      = (float) $v['descuento_usd'];
+        $v['total_usd']          = (float) $v['total_usd'];
+        $v['subtotal_ves']       = (float) $v['subtotal_ves'];
+        $v['impuesto_ves']       = (float) $v['impuesto_ves'];
+        $v['descuento_ves']      = (float) $v['descuento_ves'];
+        $v['total_ves']          = (float) $v['total_ves'];
+        $v['vuelto_usd']         = (float) $v['vuelto_usd'];
+        $v['vuelto_ves']         = (float) $v['vuelto_ves'];
+        $v['tipo_emision']       = (string) ($v['tipo_emision'] ?? 'NO_FISCAL');
+        $v['estado_fiscal']      = $v['estado_fiscal'] ?? null;
+        $v['base_imponible_ves'] = (float) ($v['base_imponible_ves'] ?? 0.00);
+        $v['monto_exento_ves']   = (float) ($v['monto_exento_ves'] ?? 0.00);
+        $v['monto_iva_ves']      = (float) ($v['monto_iva_ves'] ?? 0.00);
+        $v['base_igtf_ves']      = (float) ($v['base_igtf_ves'] ?? 0.00);
+        $v['monto_igtf_ves']     = (float) ($v['monto_igtf_ves'] ?? 0.00);
+        $v['monto_igtf_usd']     = (float) ($v['monto_igtf_usd'] ?? 0.00);
+
+        if (isset($v['respuesta_fiscal_raw']) && is_string($v['respuesta_fiscal_raw']) && $v['respuesta_fiscal_raw'] !== '') {
+            $decoded = json_decode($v['respuesta_fiscal_raw'], true);
+            $v['respuesta_fiscal_raw'] = is_array($decoded) ? $decoded : $v['respuesta_fiscal_raw'];
+        }
+    }
+
     public function index(): ResponseInterface
     {
-        $estado    = $this->request->getGet('estado');
-        $q         = $this->request->getGet('q');
-        $usuarioId = $this->request->getGet('usuario_id');
-        $auth      = $this->getAuthUser();
+        $estado       = $this->request->getGet('estado');
+        $tipoEmision  = $this->request->getGet('tipo_emision');
+        $estadoFiscal = $this->request->getGet('estado_fiscal');
+        $q            = $this->request->getGet('q');
+        $usuarioId    = $this->request->getGet('usuario_id');
+        $auth         = $this->getAuthUser();
 
         $db = \Config\Database::connect();
-        $crearBuilder = static function () use ($db, $auth, $usuarioId, $estado, $q) {
+        $crearBuilder = static function () use ($db, $auth, $usuarioId, $estado, $tipoEmision, $estadoFiscal, $q) {
             $b = $db->table('ventas v')
                 ->select('v.*, u.nombre as usuario_nombre')
                 ->join('usuarios u', 'u.id = v.usuario_id', 'left');
@@ -41,9 +113,19 @@ class VentaController extends ApiController
                 $b->where('v.estado', strtoupper($estado));
             }
 
+            if (!empty($tipoEmision)) {
+                $b->where('v.tipo_emision', strtoupper($tipoEmision));
+            }
+
+            if (!empty($estadoFiscal)) {
+                $b->where('v.estado_fiscal', strtoupper($estadoFiscal));
+            }
+
             if (!empty($q)) {
                 $b->groupStart()
                     ->like('v.numero_factura', $q)
+                    ->orLike('v.numero_factura_fiscal', $q)
+                    ->orLike('v.numero_control_fiscal', $q)
                     ->orLike('v.cliente_documento', $q)
                     ->orLike('v.cliente_nombre', $q)
                     ->groupEnd();
@@ -72,18 +154,7 @@ class VentaController extends ApiController
         }
 
         foreach ($ventas as &$v) {
-            $v['id']            = (int) $v['id'];
-            $v['tasa_aplicada'] = (float) $v['tasa_aplicada'];
-            $v['subtotal_usd']  = (float) $v['subtotal_usd'];
-            $v['impuesto_usd']  = (float) $v['impuesto_usd'];
-            $v['descuento_usd'] = (float) $v['descuento_usd'];
-            $v['total_usd']     = (float) $v['total_usd'];
-            $v['subtotal_ves']  = (float) $v['subtotal_ves'];
-            $v['impuesto_ves']  = (float) $v['impuesto_ves'];
-            $v['descuento_ves'] = (float) $v['descuento_ves'];
-            $v['total_ves']     = (float) $v['total_ves'];
-            $v['vuelto_usd']    = (float) $v['vuelto_usd'];
-            $v['vuelto_ves']    = (float) $v['vuelto_ves'];
+            $this->formatearVentaFiscal($v);
         }
 
         if ($paginar) {
@@ -130,20 +201,9 @@ class VentaController extends ApiController
             ->get()
             ->getResultArray();
 
-        $venta['id']            = (int) $venta['id'];
-        $venta['tasa_aplicada'] = (float) $venta['tasa_aplicada'];
-        $venta['subtotal_usd']  = (float) $venta['subtotal_usd'];
-        $venta['impuesto_usd']  = (float) $venta['impuesto_usd'];
-        $venta['descuento_usd'] = (float) $venta['descuento_usd'];
-        $venta['total_usd']     = (float) $venta['total_usd'];
-        $venta['subtotal_ves']  = (float) $venta['subtotal_ves'];
-        $venta['impuesto_ves']  = (float) $venta['impuesto_ves'];
-        $venta['descuento_ves'] = (float) $venta['descuento_ves'];
-        $venta['total_ves']     = (float) $venta['total_ves'];
-        $venta['vuelto_usd']    = (float) $venta['vuelto_usd'];
-        $venta['vuelto_ves']    = (float) $venta['vuelto_ves'];
-        $venta['detalles']      = $detalles;
-        $venta['pagos']         = $pagos;
+        $this->formatearVentaFiscal($venta);
+        $venta['detalles'] = $detalles;
+        $venta['pagos']    = $pagos;
 
         return $this->apiResponse($venta, 'Detalle de factura obtenido.');
     }
@@ -183,6 +243,41 @@ class VentaController extends ApiController
 
         if (!is_array($pagos) || empty($pagos)) {
             return $this->apiError('Debe registrar al menos un método de pago.', 422, 'EMPTY_PAYMENTS');
+        }
+
+        $empresaConfig   = (new EmpresaConfigModel())->getConfiguracion(true);
+        $tipoSolicitado  = strtoupper(trim((string) ($payload['tipo_emision'] ?? '')));
+        $modoFiscalOn    = (bool) ($empresaConfig['modo_fiscal_activo'] ?? false);
+        $permitirPos     = (bool) ($empresaConfig['permitir_elegir_modo_pos'] ?? true);
+        $tipoDefault     = (string) ($empresaConfig['tipo_emision_default'] ?? 'NO_FISCAL');
+
+        if (!$modoFiscalOn) {
+            if ($tipoSolicitado !== '' && $tipoSolicitado !== 'NO_FISCAL') {
+                return $this->apiError(
+                    'El modo de facturación fiscal SENIAT no está activado en Ajustes del Establecimiento.',
+                    422,
+                    'FISCAL_MODE_DISABLED'
+                );
+            }
+            $tipoEmision = 'NO_FISCAL';
+        } elseif ($permitirPos && in_array($tipoSolicitado, ['NO_FISCAL', 'IMPRENTA_DIGITAL', 'IMPRESORA_FISCAL'], true)) {
+            $tipoEmision = $tipoSolicitado;
+        } else {
+            $tipoEmision = in_array($tipoDefault, ['NO_FISCAL', 'IMPRENTA_DIGITAL', 'IMPRESORA_FISCAL'], true)
+                ? $tipoDefault
+                : 'NO_FISCAL';
+        }
+
+        $esFiscal = $tipoEmision !== 'NO_FISCAL';
+
+        if ($esFiscal) {
+            if (empty($empresaConfig['rif']) || empty($empresaConfig['razon_social']) || empty($empresaConfig['direccion'])) {
+                return $this->apiError(
+                    'Para emitir facturas fiscales SENIAT debe completar primero el RIF, Razón Social y Dirección Fiscal del establecimiento en Ajustes.',
+                    422,
+                    'FISCAL_COMPANY_INCOMPLETE'
+                );
+            }
         }
 
         $tasaActiva = (new TasaCambioModel())->getActiva();
@@ -267,9 +362,11 @@ class VentaController extends ApiController
         $unidadModel   = new UnidadMedidaModel();
         $metodoModel   = new MetodoPagoModel();
 
-        $subtotalUsd     = 0.00;
-        $impuestoUsd     = 0.00;
-        $itemsValidados  = [];
+        $subtotalUsd      = 0.00;
+        $impuestoUsd      = 0.00;
+        $baseImponibleUsd = 0.00;
+        $montoExentoUsd   = 0.00;
+        $itemsValidados   = [];
 
         foreach ($items as $idx => $item) {
             $productoId = (int) ($item['producto_id'] ?? 0);
@@ -314,35 +411,84 @@ class VentaController extends ApiController
             $lineaSubtotalUsd  = round($cantidad * $precioUnitarioUsd, 2);
             $lineaSubtotalVes  = round($lineaSubtotalUsd * $tasaAplicada, 2);
 
-            $ivaPorcentaje    = (int) $prod['exento_iva'] === 1 ? 0.00 : (float) $prod['porcentaje_iva'];
+            $exentoIva        = (int) $prod['exento_iva'] === 1;
+            $ivaPorcentaje    = $exentoIva ? 0.00 : (float) $prod['porcentaje_iva'];
             $lineaImpuestoUsd = round($lineaSubtotalUsd * ($ivaPorcentaje / 100), 2);
+            $lineaImpuestoVes = round($lineaSubtotalVes * ($ivaPorcentaje / 100), 2);
 
             $subtotalUsd += $lineaSubtotalUsd;
             $impuestoUsd += $lineaImpuestoUsd;
+            if ($exentoIva || $ivaPorcentaje <= 0) {
+                $montoExentoUsd += $lineaSubtotalUsd;
+            } else {
+                $baseImponibleUsd += $lineaSubtotalUsd;
+            }
 
             $itemsValidados[] = [
                 'producto'            => $prod,
                 'unidad_venta_id'     => (int) $prod['unidad_venta_id'],
+                'unidad_codigo'       => $unidadVenta['codigo'] ?? 'UND',
                 'cantidad'            => $cantidad,
                 'precio_unitario_usd' => $precioUnitarioUsd,
                 'precio_unitario_ves' => $precioUnitarioVes,
                 'subtotal_usd'        => $lineaSubtotalUsd,
                 'subtotal_ves'        => $lineaSubtotalVes,
+                'exento_iva'          => $exentoIva,
+                'porcentaje_iva'      => $ivaPorcentaje,
+                'impuesto_ves'        => $lineaImpuestoVes,
             ];
         }
 
-        $subtotalUsd = round($subtotalUsd, 2);
-        $impuestoUsd = round($impuestoUsd, 2);
-        $totalUsd    = max(0.00, round(($subtotalUsd + $impuestoUsd) - $descuentoUsd, 2));
+        $subtotalUsd       = round($subtotalUsd, 2);
+        $impuestoUsd       = round($impuestoUsd, 2);
+        $baseImponibleUsd  = round($baseImponibleUsd, 2);
+        $montoExentoUsd    = round($montoExentoUsd, 2);
+        $totalAntesIgtfUsd = max(0.00, round(($subtotalUsd + $impuestoUsd) - $descuentoUsd, 2));
 
-        $subtotalVes  = round($subtotalUsd * $tasaAplicada, 2);
-        $impuestoVes  = round($impuestoUsd * $tasaAplicada, 2);
-        $descuentoVes = round($descuentoUsd * $tasaAplicada, 2);
-        $totalVes     = round($totalUsd * $tasaAplicada, 2);
+        $subtotalVes       = round($subtotalUsd * $tasaAplicada, 2);
+        $baseImponibleVes  = round($baseImponibleUsd * $tasaAplicada, 2);
+        $montoExentoVes    = round($montoExentoUsd * $tasaAplicada, 2);
+        $impuestoVes       = round($impuestoUsd * $tasaAplicada, 2);
+        $descuentoVes      = round($descuentoUsd * $tasaAplicada, 2);
+        $totalAntesIgtfVes = max(0.00, round(($subtotalVes + $impuestoVes) - $descuentoVes, 2));
 
-        // Validar pagos multipago (USD y VES combinados)
-        $pagosValidados    = [];
+        // Validación de datos fiscales obligatorios del cliente para emisión SENIAT
+        if ($esFiscal) {
+            $clienteDocumentoFiscal = self::normalizarDocumentoFiscal($clienteDocumento);
+            $clienteExistente = (new ClienteModel())->buscarPorDocumento($clienteDocumento);
+            $nombreEfectivo    = $clienteNombre ?? ($clienteExistente['nombre'] ?? null);
+            $direccionEfectiva = $clienteDireccion ?? ($clienteExistente['direccion'] ?? null);
+            $telefonoEfectivo  = $clienteTelefono ?? ($clienteExistente['telefono'] ?? null);
+
+            $limiteCfVes       = (float) ($empresaConfig['limite_consumidor_final_ves'] ?? 0.00);
+            $esConsumidorFinal = $limiteCfVes > 0 && $totalAntesIgtfVes <= $limiteCfVes && $clienteDocumentoFiscal === 'V-00000000';
+
+            if (!$esConsumidorFinal) {
+                if (!preg_match('/^[VEJPG]-[0-9]{6,9}(-[0-9])?$/', $clienteDocumentoFiscal)) {
+                    $releaseAllLocks();
+                    return $this->apiError(
+                        'Para factura fiscal SENIAT el RIF/Cédula debe cumplir el formato venezolano (ej. V-12345678, V12345678, 12345678 o J-12345678-9).',
+                        422,
+                        'INVALID_FISCAL_DOCUMENT'
+                    );
+                }
+                $clienteDocumento = $clienteDocumentoFiscal;
+                if (empty($nombreEfectivo) || empty($direccionEfectiva) || empty($telefonoEfectivo)) {
+                    $releaseAllLocks();
+                    return $this->apiError(
+                        'Para emitir factura fiscal SENIAT son obligatorios: Razón Social/Nombre, Dirección Fiscal y Teléfono del cliente.',
+                        422,
+                        'FISCAL_CLIENT_INCOMPLETE'
+                    );
+                }
+            }
+        }
+
+        // Validar pagos multipago (USD y VES combinados) y calcular IGTF (3% sobre divisas/cripto)
+        $pagosValidados      = [];
+        $pagosParaFiscal     = [];
         $totalPagadoEquivUsd = 0.00;
+        $totalPagadoDivisasUsd = 0.00;
 
         foreach ($pagos as $idx => $pago) {
             $metodoId      = (int) ($pago['metodo_pago_id'] ?? 0);
@@ -370,11 +516,15 @@ class VentaController extends ApiController
             }
 
             $monedaMetodo = $metodo['moneda'];
+            $codigoMetodo = strtoupper((string) $metodo['codigo']);
             $montoEquivUsd = $monedaMetodo === 'USD'
                 ? $montoOriginal
                 : round($montoOriginal / $tasaAplicada, 2);
 
             $totalPagadoEquivUsd += $montoEquivUsd;
+            if (in_array($codigoMetodo, self::METODOS_IGTF, true)) {
+                $totalPagadoDivisasUsd += $montoEquivUsd;
+            }
 
             $pagosValidados[] = [
                 'metodo_pago_id'         => $metodoId,
@@ -384,13 +534,41 @@ class VentaController extends ApiController
                 'monto_equivalente_usd'  => $montoEquivUsd,
                 'referencia_transaccion' => $referencia !== '' ? $referencia : null,
             ];
+
+            $pagosParaFiscal[] = [
+                'codigo'     => $codigoMetodo,
+                'nombre'     => $metodo['nombre'],
+                'moneda'     => $monedaMetodo,
+                'monto'      => $montoOriginal,
+                'monto_ves'  => $monedaMetodo === 'VES' ? $montoOriginal : round($montoOriginal * $tasaAplicada, 2),
+                'referencia' => $referencia !== '' ? $referencia : null,
+            ];
         }
+
+        // Cálculo de IGTF (3% sobre la fracción pagada en divisas/cripto en modo fiscal)
+        $baseIgtfVes  = 0.00;
+        $montoIgtfVes = 0.00;
+        $montoIgtfUsd = 0.00;
+        $igtfActivo   = (bool) ($empresaConfig['igtf_activo'] ?? true);
+        $igtfRate     = (float) ($empresaConfig['igtf_porcentaje'] ?? 3.00);
+
+        if ($esFiscal && $igtfActivo && $igtfRate > 0 && $totalPagadoDivisasUsd > 0) {
+            $baseIgtfUsd  = round(min($totalPagadoDivisasUsd, $totalAntesIgtfUsd), 2);
+            $montoIgtfUsd = round($baseIgtfUsd * ($igtfRate / 100), 2);
+            $baseIgtfVes  = round($baseIgtfUsd * $tasaAplicada, 2);
+            $montoIgtfVes = round($baseIgtfVes * ($igtfRate / 100), 2);
+        }
+
+        $totalUsd = round($totalAntesIgtfUsd + $montoIgtfUsd, 2);
+        $totalVes = round($totalAntesIgtfVes + $montoIgtfVes, 2);
 
         if (round($totalPagadoEquivUsd, 2) + 0.02 < $totalUsd) {
             $releaseAllLocks();
             $faltanteUsd = round($totalUsd - $totalPagadoEquivUsd, 2);
             return $this->apiError(
-                "El monto pagado ($" . number_format($totalPagadoEquivUsd, 2) . " USD equiv.) es menor al total de la factura ($" . number_format($totalUsd, 2) . " USD). Faltan $" . number_format($faltanteUsd, 2) . " USD.",
+                "El monto pagado ($" . number_format($totalPagadoEquivUsd, 2) . " USD equiv.) es menor al total de la factura" .
+                ($montoIgtfUsd > 0 ? " (incluyendo IGTF $" . number_format($montoIgtfUsd, 2) . ")" : "") .
+                " ($" . number_format($totalUsd, 2) . " USD). Faltan $" . number_format($faltanteUsd, 2) . " USD.",
                 422,
                 'INSUFFICIENT_PAYMENT'
             );
@@ -430,34 +608,43 @@ class VentaController extends ApiController
         $nombreParaVenta = $clienteGuardado['nombre'] ?? $clienteNombre;
 
         $ventaId = $ventaModel->insert([
-            'numero_factura'    => $numeroFactura,
-            'cliente_id'        => (int) $clienteGuardado['id'],
-            'cliente_documento' => $clienteGuardado['documento'],
-            'cliente_nombre'    => $nombreParaVenta,
-            'cliente_telefono'  => $clienteGuardado['telefono'] ?? $clienteTelefono,
-            'cliente_email'     => $clienteGuardado['email'] ?? $clienteEmail,
-            'cliente_direccion' => $clienteGuardado['direccion'] ?? $clienteDireccion,
-            'tasa_cambio_id'    => $tasaId,
-            'tasa_aplicada'     => $tasaAplicada,
-            'subtotal_usd'      => $subtotalUsd,
-            'impuesto_usd'      => $impuestoUsd,
-            'descuento_usd'     => $descuentoUsd,
-            'total_usd'         => $totalUsd,
-            'subtotal_ves'      => $subtotalVes,
-            'impuesto_ves'      => $impuestoVes,
-            'descuento_ves'     => $descuentoVes,
-            'total_ves'         => $totalVes,
-            'vuelto_usd'        => $vueltoUsd,
-            'vuelto_ves'        => $vueltoVes,
-            'estado'            => 'COMPLETADA',
-            'usuario_id'        => $auth['uid'] ?? 1,
-            'caja_sesion_id'    => $cajaAbierta['id'],
-            'created_at'        => $now,
+            'numero_factura'     => $numeroFactura,
+            'cliente_id'         => (int) $clienteGuardado['id'],
+            'cliente_documento'  => $clienteGuardado['documento'],
+            'cliente_nombre'     => $nombreParaVenta,
+            'cliente_telefono'   => $clienteGuardado['telefono'] ?? $clienteTelefono,
+            'cliente_email'      => $clienteGuardado['email'] ?? $clienteEmail,
+            'cliente_direccion'  => $clienteGuardado['direccion'] ?? $clienteDireccion,
+            'tasa_cambio_id'     => $tasaId,
+            'tasa_aplicada'      => $tasaAplicada,
+            'subtotal_usd'       => $subtotalUsd,
+            'impuesto_usd'       => $impuestoUsd,
+            'descuento_usd'      => $descuentoUsd,
+            'total_usd'          => $totalUsd,
+            'subtotal_ves'       => $subtotalVes,
+            'impuesto_ves'       => $impuestoVes,
+            'descuento_ves'      => $descuentoVes,
+            'total_ves'          => $totalVes,
+            'vuelto_usd'         => $vueltoUsd,
+            'vuelto_ves'         => $vueltoVes,
+            'estado'             => 'COMPLETADA',
+            'tipo_emision'       => $tipoEmision,
+            'estado_fiscal'      => $esFiscal ? 'PENDIENTE' : null,
+            'base_imponible_ves' => $baseImponibleVes,
+            'monto_exento_ves'   => $montoExentoVes,
+            'monto_iva_ves'      => $impuestoVes,
+            'base_igtf_ves'      => $baseIgtfVes,
+            'monto_igtf_ves'     => $montoIgtfVes,
+            'monto_igtf_usd'     => $montoIgtfUsd,
+            'usuario_id'         => $auth['uid'] ?? 1,
+            'caja_sesion_id'     => $cajaAbierta['id'],
+            'created_at'         => $now,
         ], true);
 
         foreach ($itemsValidados as $item) {
-            $prod            = $item['producto'];
-            $stockAnterior   = (float) $prod['stock_actual'];
+            $prod       = $item['producto'];
+            $prodLocked = $db->query('SELECT id, stock_actual, costo_usd FROM productos WHERE id = ? FOR UPDATE', [(int) $prod['id']])->getRowArray();
+            $stockAnterior   = $prodLocked ? (float) $prodLocked['stock_actual'] : (float) $prod['stock_actual'];
             $stockResultante = round($stockAnterior - $item['cantidad'], 3);
 
             $detalleModel->insert([
@@ -504,6 +691,65 @@ class VentaController extends ApiController
                 'facturado_por' => $auth['uid'] ?? 1,
                 'facturado_at'  => $now,
             ]);
+        }
+
+        // Emisión fiscal SENIAT (Imprenta Digital o Impresora Fiscal) sin perder trazabilidad de inventario
+        if ($esFiscal) {
+            $provider = FiscalFactory::make($tipoEmision, $empresaConfig);
+            if ($provider) {
+                $ventaDataFiscal = [
+                    'venta_id'           => $ventaId,
+                    'numero_factura'     => $numeroFactura,
+                    'fecha_emision'      => date('c'),
+                    'tasa_aplicada'      => $tasaAplicada,
+                    'base_imponible_ves' => $baseImponibleVes,
+                    'monto_exento_ves'   => $montoExentoVes,
+                    'monto_iva_ves'      => $impuestoVes,
+                    'descuento_ves'      => $descuentoVes,
+                    'base_igtf_ves'      => $baseIgtfVes,
+                    'monto_igtf_ves'     => $montoIgtfVes,
+                    'total_ves'          => $totalVes,
+                    'total_usd'          => $totalUsd,
+                    'emisor'             => [
+                        'rif'          => $empresaConfig['rif'] ?? '',
+                        'razon_social' => $empresaConfig['razon_social'] ?? '',
+                        'nombre'       => $empresaConfig['nombre_establecimiento'] ?? '',
+                        'direccion'    => $empresaConfig['direccion'] ?? '',
+                    ],
+                    'cliente' => [
+                        'documento' => $clienteGuardado['documento'],
+                        'nombre'    => $nombreParaVenta ?: 'CONSUMIDOR FINAL',
+                        'direccion' => $clienteGuardado['direccion'] ?? $clienteDireccion ?? '',
+                        'telefono'  => $clienteGuardado['telefono'] ?? $clienteTelefono ?? '',
+                        'email'     => $clienteGuardado['email'] ?? $clienteEmail ?? '',
+                    ],
+                    'items' => array_map(static fn (array $it) => [
+                        'sku'                 => $it['producto']['sku'],
+                        'nombre'              => $it['producto']['nombre'],
+                        'unidad'              => $it['unidad_codigo'],
+                        'cantidad'            => $it['cantidad'],
+                        'precio_unitario_ves' => $it['precio_unitario_ves'],
+                        'subtotal_ves'        => $it['subtotal_ves'],
+                        'exento_iva'          => $it['exento_iva'],
+                        'porcentaje_iva'      => $it['porcentaje_iva'],
+                        'impuesto_ves'        => $it['impuesto_ves'],
+                    ], $itemsValidados),
+                    'pagos' => $pagosParaFiscal,
+                ];
+
+                $resFiscal = $provider->emitirFactura($ventaDataFiscal);
+                $ventaModel->update($ventaId, [
+                    'estado_fiscal'         => $resFiscal['estado_fiscal'] ?? ($resFiscal['exito'] ? 'EMITIDA' : 'ERROR'),
+                    'numero_factura_fiscal' => $resFiscal['numero_factura_fiscal'] ?? null,
+                    'numero_control_fiscal' => $resFiscal['numero_control_fiscal'] ?? null,
+                    'serial_maquina_fiscal' => $resFiscal['serial_maquina_fiscal'] ?? null,
+                    'url_pdf_fiscal'        => $resFiscal['url_pdf_fiscal'] ?? null,
+                    'respuesta_fiscal_raw'  => json_encode([
+                        'mensaje' => $resFiscal['mensaje'] ?? '',
+                        'emision' => $resFiscal['raw'] ?? [],
+                    ], JSON_UNESCAPED_UNICODE),
+                ]);
+            }
         }
 
         $db->transComplete();
@@ -558,6 +804,46 @@ class VentaController extends ApiController
         $payload = $this->getRequestPayload();
         $motivo  = trim((string) ($payload['motivo'] ?? 'Anulación de factura en POS'));
 
+        // Si es una factura fiscal emitida, emitir obligatoriamente Nota de Crédito Fiscal antes de reversar Kardex
+        $updateVenta = ['estado' => 'ANULADA'];
+        $tipoEmision = (string) ($venta['tipo_emision'] ?? 'NO_FISCAL');
+        if ($tipoEmision !== 'NO_FISCAL' && ($venta['estado_fiscal'] ?? null) === 'EMITIDA') {
+            $empresaConfig = (new EmpresaConfigModel())->getConfiguracion(true);
+            $provider      = FiscalFactory::make($tipoEmision, $empresaConfig);
+            if ($provider) {
+                $resNc = $provider->emitirNotaCredito([
+                    'venta_id'              => (int) $venta['id'],
+                    'numero_factura'        => $venta['numero_factura'],
+                    'numero_factura_fiscal' => $venta['numero_factura_fiscal'] ?? null,
+                    'numero_control_fiscal' => $venta['numero_control_fiscal'] ?? null,
+                    'serial_maquina_fiscal' => $venta['serial_maquina_fiscal'] ?? null,
+                    'tasa_aplicada'         => (float) $venta['tasa_aplicada'],
+                    'total_ves'             => (float) $venta['total_ves'],
+                    'motivo'                => $motivo,
+                ]);
+
+                if (empty($resNc['exito'])) {
+                    return $this->apiError(
+                        'No se pudo emitir la Nota de Crédito Fiscal ante el proveedor SENIAT: ' . ($resNc['mensaje'] ?? 'Error desconocido'),
+                        502,
+                        'FISCAL_CREDIT_NOTE_ERROR'
+                    );
+                }
+
+                $rawPrev = is_string($venta['respuesta_fiscal_raw'] ?? null)
+                    ? (json_decode($venta['respuesta_fiscal_raw'], true) ?: [])
+                    : [];
+                $rawPrev['nota_credito'] = $resNc['raw'] ?? [];
+                $rawPrev['nota_credito_mensaje'] = $resNc['mensaje'] ?? '';
+
+                $updateVenta['estado_fiscal']              = 'ANULADA';
+                $updateVenta['numero_nota_credito_fiscal'] = $resNc['numero_nota_credito_fiscal'] ?? null;
+                $updateVenta['respuesta_fiscal_raw']       = json_encode($rawPrev, JSON_UNESCAPED_UNICODE);
+            }
+        } elseif ($tipoEmision !== 'NO_FISCAL') {
+            $updateVenta['estado_fiscal'] = 'ANULADA';
+        }
+
         $detalleModel  = new VentaDetalleModel();
         $productoModel = new ProductoModel();
         $kardexModel   = new MovimientoInventarioModel();
@@ -569,7 +855,7 @@ class VentaController extends ApiController
         $db = \Config\Database::connect();
         $db->transStart();
 
-        $ventaModel->update($id, ['estado' => 'ANULADA']);
+        $ventaModel->update($id, $updateVenta);
 
         foreach ($detalles as $det) {
             $prod = $productoModel->find((int) $det['producto_id']);
@@ -608,6 +894,114 @@ class VentaController extends ApiController
         }
 
         RedisService::invalidateProducts();
+
+        return $this->show($id);
+    }
+
+    public function reintentarFiscal($id = null): ResponseInterface
+    {
+        $auth = $this->getAuthUser();
+        if (strtoupper((string) ($auth['rol'] ?? '')) !== 'ADMIN') {
+            return $this->apiError('Solo un administrador puede reintentar emisiones fiscales.', 403, 'FORBIDDEN');
+        }
+
+        $ventaModel = new VentaModel();
+        $venta      = $ventaModel->find($id);
+        if (!$venta) {
+            return $this->apiError('Factura no encontrada.', 404, 'NOT_FOUND');
+        }
+
+        $tipoEmision = (string) ($venta['tipo_emision'] ?? 'NO_FISCAL');
+        if ($tipoEmision === 'NO_FISCAL') {
+            return $this->apiError('Esta venta es No Fiscal y no requiere emisión SENIAT.', 422, 'NOT_FISCAL');
+        }
+        if ($venta['estado'] === 'ANULADA') {
+            return $this->apiError('No se puede emitir fiscalmente una factura anulada.', 422, 'ALREADY_CANCELLED');
+        }
+        if (($venta['estado_fiscal'] ?? null) === 'EMITIDA') {
+            return $this->apiError('Esta factura ya fue emitida fiscalmente.', 409, 'ALREADY_EMITTED');
+        }
+
+        $empresaConfig = (new EmpresaConfigModel())->getConfiguracion(true);
+        $provider      = FiscalFactory::make($tipoEmision, $empresaConfig);
+        if (!$provider) {
+            return $this->apiError('Proveedor fiscal no disponible.', 422, 'INVALID_FISCAL_DRIVER');
+        }
+
+        $db       = \Config\Database::connect();
+        $detalles = $db->table('venta_detalles d')
+            ->select('d.*, p.sku, p.nombre as producto_nombre, p.exento_iva, p.porcentaje_iva, uv.codigo as unidad_codigo')
+            ->join('productos p', 'p.id = d.producto_id', 'left')
+            ->join('unidades_medida uv', 'uv.id = d.unidad_venta_id', 'left')
+            ->where('d.venta_id', (int) $id)
+            ->get()
+            ->getResultArray();
+
+        $pagos = $db->table('venta_pagos vp')
+            ->select('vp.*, mp.codigo as metodo_codigo, mp.nombre as metodo_nombre')
+            ->join('metodos_pago mp', 'mp.id = vp.metodo_pago_id', 'left')
+            ->where('vp.venta_id', (int) $id)
+            ->get()
+            ->getResultArray();
+
+        $tasaAplicada = (float) $venta['tasa_aplicada'];
+        $resFiscal    = $provider->emitirFactura([
+            'venta_id'           => (int) $venta['id'],
+            'numero_factura'     => $venta['numero_factura'],
+            'fecha_emision'      => date('c'),
+            'tasa_aplicada'      => $tasaAplicada,
+            'base_imponible_ves' => (float) ($venta['base_imponible_ves'] ?? 0),
+            'monto_exento_ves'   => (float) ($venta['monto_exento_ves'] ?? 0),
+            'monto_iva_ves'      => (float) ($venta['monto_iva_ves'] ?? 0),
+            'descuento_ves'      => (float) ($venta['descuento_ves'] ?? 0),
+            'base_igtf_ves'      => (float) ($venta['base_igtf_ves'] ?? 0),
+            'monto_igtf_ves'     => (float) ($venta['monto_igtf_ves'] ?? 0),
+            'total_ves'          => (float) $venta['total_ves'],
+            'total_usd'          => (float) $venta['total_usd'],
+            'emisor'             => [
+                'rif'          => $empresaConfig['rif'] ?? '',
+                'razon_social' => $empresaConfig['razon_social'] ?? '',
+                'nombre'       => $empresaConfig['nombre_establecimiento'] ?? '',
+                'direccion'    => $empresaConfig['direccion'] ?? '',
+            ],
+            'cliente' => [
+                'documento' => $venta['cliente_documento'],
+                'nombre'    => $venta['cliente_nombre'] ?: 'CONSUMIDOR FINAL',
+                'direccion' => $venta['cliente_direccion'] ?? '',
+                'telefono'  => $venta['cliente_telefono'] ?? '',
+                'email'     => $venta['cliente_email'] ?? '',
+            ],
+            'items' => array_map(static fn (array $d) => [
+                'sku'                 => $d['sku'],
+                'nombre'              => $d['producto_nombre'],
+                'unidad'              => $d['unidad_codigo'] ?? 'UND',
+                'cantidad'            => (float) $d['cantidad'],
+                'precio_unitario_ves' => (float) $d['precio_unitario_ves'],
+                'subtotal_ves'        => (float) $d['subtotal_ves'],
+                'exento_iva'          => (int) ($d['exento_iva'] ?? 0) === 1,
+                'porcentaje_iva'      => (int) ($d['exento_iva'] ?? 0) === 1 ? 0.00 : (float) ($d['porcentaje_iva'] ?? 16),
+            ], $detalles),
+            'pagos' => array_map(static fn (array $p) => [
+                'codigo'     => $p['metodo_codigo'],
+                'nombre'     => $p['metodo_nombre'],
+                'moneda'     => $p['moneda'],
+                'monto'      => (float) $p['monto_original'],
+                'monto_ves'  => $p['moneda'] === 'VES' ? (float) $p['monto_original'] : round((float) $p['monto_original'] * $tasaAplicada, 2),
+                'referencia' => $p['referencia_transaccion'] ?? null,
+            ], $pagos),
+        ]);
+
+        $ventaModel->update((int) $id, [
+            'estado_fiscal'         => $resFiscal['estado_fiscal'] ?? ($resFiscal['exito'] ? 'EMITIDA' : 'ERROR'),
+            'numero_factura_fiscal' => $resFiscal['numero_factura_fiscal'] ?? null,
+            'numero_control_fiscal' => $resFiscal['numero_control_fiscal'] ?? null,
+            'serial_maquina_fiscal' => $resFiscal['serial_maquina_fiscal'] ?? null,
+            'url_pdf_fiscal'        => $resFiscal['url_pdf_fiscal'] ?? null,
+            'respuesta_fiscal_raw'  => json_encode([
+                'mensaje' => $resFiscal['mensaje'] ?? '',
+                'emision' => $resFiscal['raw'] ?? [],
+            ], JSON_UNESCAPED_UNICODE),
+        ]);
 
         return $this->show($id);
     }

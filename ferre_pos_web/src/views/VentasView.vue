@@ -3,6 +3,7 @@ import { ref, onMounted } from 'vue'
 import api from '@/services/api'
 import { useTasaStore } from '@/stores/tasaStore'
 import { useAuthStore } from '@/stores/authStore'
+import { formatFechaHoraEs } from '@/utils/fecha'
 import PaginationBar from '@/components/PaginationBar.vue'
 import EmpresaFacturaHeader from '@/components/EmpresaFacturaHeader.vue'
 
@@ -11,10 +12,12 @@ const authStore = useAuthStore()
 const ventas = ref([])
 const busqueda = ref('')
 const estadoFiltro = ref('')
+const tipoEmisionFiltro = ref('')
 const paginaActual = ref(1)
 const porPagina = ref(25)
 const paginacion = ref({ total: 0, per_page: 25, current_page: 1, last_page: 1, from: 0, to: 0 })
 const cargando = ref(false)
+const reintentandoFiscal = ref(false)
 const facturaDetalle = ref(null)
 const errorMsg = ref('')
 const exitoMsg = ref('')
@@ -29,6 +32,7 @@ async function cargarVentas() {
     })
     if (busqueda.value.trim()) params.set('q', busqueda.value.trim())
     if (estadoFiltro.value) params.set('estado', estadoFiltro.value)
+    if (tipoEmisionFiltro.value) params.set('tipo_emision', tipoEmisionFiltro.value)
 
     const res = await api.get(`/ventas?${params.toString()}`)
     const data = res.data || {}
@@ -72,20 +76,54 @@ async function verDetalle(id) {
 async function anularFactura(venta) {
   errorMsg.value = ''
   exitoMsg.value = ''
+  const esFiscalEmitida =
+    venta.tipo_emision && venta.tipo_emision !== 'NO_FISCAL' && venta.estado_fiscal === 'EMITIDA'
+  const avisoFiscal = esFiscalEmitida
+    ? '\n\n⚠️ Esta es una Factura Fiscal SENIAT: se emitirá automáticamente una Nota de Crédito Fiscal antes de reversar el inventario.'
+    : ''
   const motivo = window.prompt(
-    `¿Confirma anular la factura ${venta.numero_factura} y devolver los productos al Kardex?\nIngrese el motivo de anulación:`,
+    `¿Confirma anular la factura ${venta.numero_factura} y devolver los productos al Kardex?${avisoFiscal}\nIngrese el motivo de anulación:`,
     'Devolución de cliente en tienda'
   )
   if (!motivo) return
 
   try {
     const res = await api.post(`/ventas/${venta.id}/anular`, { motivo })
-    exitoMsg.value = `Factura ${venta.numero_factura} anulada y stock revertido en Kardex.`
+    exitoMsg.value = res.data?.numero_nota_credito_fiscal
+      ? `Factura ${venta.numero_factura} anulada. Nota de Crédito Fiscal ${res.data.numero_nota_credito_fiscal} emitida y stock revertido.`
+      : `Factura ${venta.numero_factura} anulada y stock revertido en Kardex.`
     facturaDetalle.value = res.data
     await cargarVentas()
   } catch (e) {
     errorMsg.value = e.message
   }
+}
+
+async function reintentarEmisionFiscal(venta) {
+  errorMsg.value = ''
+  exitoMsg.value = ''
+  reintentandoFiscal.value = true
+  try {
+    const res = await api.post(`/ventas/${venta.id}/reintentar-fiscal`)
+    facturaDetalle.value = res.data
+    if (res.data?.estado_fiscal === 'EMITIDA') {
+      exitoMsg.value = `Emisión fiscal completada para ${venta.numero_factura}.`
+    } else {
+      errorMsg.value =
+        res.data?.respuesta_fiscal_raw?.mensaje || 'El reintento fiscal volvió a fallar.'
+    }
+    await cargarVentas()
+  } catch (e) {
+    errorMsg.value = e.message
+  } finally {
+    reintentandoFiscal.value = false
+  }
+}
+
+function etiquetaTipoEmision(tipo) {
+  if (tipo === 'IMPRENTA_DIGITAL') return 'Imprenta Digital'
+  if (tipo === 'IMPRESORA_FISCAL') return 'Impresora Fiscal'
+  return 'No Fiscal'
 }
 </script>
 
@@ -119,6 +157,12 @@ async function anularFactura(venta) {
           <option value="COMPLETADA">COMPLETADA</option>
           <option value="ANULADA">ANULADA</option>
         </select>
+        <select v-model="tipoEmisionFiltro" class="form-control" style="width: 175px" @change="buscarVentas">
+          <option value="">Todos los modos</option>
+          <option value="NO_FISCAL">No Fiscal</option>
+          <option value="IMPRENTA_DIGITAL">Imprenta Digital</option>
+          <option value="IMPRESORA_FISCAL">Impresora Fiscal</option>
+        </select>
         <button class="btn btn-dark" @click="buscarVentas" :disabled="cargando">Buscar</button>
       </div>
     </div>
@@ -136,6 +180,7 @@ async function anularFactura(venta) {
           <thead>
             <tr>
               <th>Factura</th>
+              <th>Modo Fiscal</th>
               <th>Cliente</th>
               <th>Cajero</th>
               <th>Tasa Congelada</th>
@@ -148,12 +193,45 @@ async function anularFactura(venta) {
           </thead>
           <tbody>
             <tr v-if="!ventas.length">
-              <td colspan="9" style="text-align: center; color: var(--text-muted)">
+              <td colspan="10" style="text-align: center; color: var(--text-muted)">
                 No hay facturas registradas aún. Realice una venta desde el POS.
               </td>
             </tr>
             <tr v-for="v in ventas" :key="v.id">
-              <td class="mono"><strong>{{ v.numero_factura }}</strong></td>
+              <td class="mono">
+                <strong>{{ v.numero_factura }}</strong>
+                <div v-if="v.numero_control_fiscal" style="font-size: 0.7rem; color: var(--ves-blue)">
+                  Ctrl: {{ v.numero_control_fiscal }}
+                </div>
+                <div v-else-if="v.serial_maquina_fiscal" style="font-size: 0.7rem; color: var(--ves-blue)">
+                  MF: {{ v.serial_maquina_fiscal }}
+                </div>
+              </td>
+              <td>
+                <span
+                  :class="[
+                    'badge',
+                    v.tipo_emision && v.tipo_emision !== 'NO_FISCAL' ? 'badge-ves' : 'badge-amber'
+                  ]"
+                >
+                  {{ etiquetaTipoEmision(v.tipo_emision) }}
+                </span>
+                <div v-if="v.estado_fiscal && v.tipo_emision !== 'NO_FISCAL'" style="margin-top: 0.2rem">
+                  <span
+                    :class="[
+                      'badge',
+                      v.estado_fiscal === 'EMITIDA'
+                        ? 'badge-usd'
+                        : v.estado_fiscal === 'ERROR'
+                          ? 'badge-danger'
+                          : 'badge-amber'
+                    ]"
+                    style="font-size: 0.65rem"
+                  >
+                    {{ v.estado_fiscal }}
+                  </span>
+                </div>
+              </td>
               <td>
                 <strong>{{ v.cliente_nombre || 'Sin nombre registrado' }}</strong>
                 <div class="mono" style="font-size: 0.72rem; color: var(--text-muted)">{{ v.cliente_documento }}</div>
@@ -171,7 +249,7 @@ async function anularFactura(venta) {
                   {{ v.estado }}
                 </span>
               </td>
-              <td style="font-size: 0.8rem">{{ v.created_at }}</td>
+              <td style="font-size: 0.8rem">{{ formatFechaHoraEs(v.created_at) }}</td>
               <td style="display: flex; gap: 0.4rem">
                 <button class="btn btn-outline btn-sm" @click="verDetalle(v.id)">Ver Detalle</button>
                 <button
@@ -225,11 +303,78 @@ async function anularFactura(venta) {
           </div>
           <div>
             <strong>Tasa Congelada:</strong> <span class="mono">Bs. {{ Number(facturaDetalle.tasa_aplicada).toFixed(4) }}</span><br />
-            <strong>Fecha:</strong> {{ facturaDetalle.created_at }}
+            <strong>Fecha:</strong> {{ formatFechaHoraEs(facturaDetalle.created_at) }}
           </div>
           <div>
             <strong>Vuelto USD:</strong> <span class="mono">{{ tasaStore.formatUsd(facturaDetalle.vuelto_usd) }}</span><br />
             <strong>Vuelto Bs.:</strong> <span class="mono">{{ tasaStore.formatVes(facturaDetalle.vuelto_ves) }}</span>
+          </div>
+        </div>
+
+        <div
+          v-if="facturaDetalle.tipo_emision && facturaDetalle.tipo_emision !== 'NO_FISCAL'"
+          style="background: #f0fdf4; border: 1px solid #bbf7d0; border-radius: 8px; padding: 0.75rem 0.9rem; margin-bottom: 1rem; font-size: 0.8rem"
+        >
+          <div style="display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 0.5rem; margin-bottom: 0.45rem">
+            <div>
+              <strong>🏛️ Datos Fiscales SENIAT ({{ etiquetaTipoEmision(facturaDetalle.tipo_emision) }})</strong>
+              <span
+                :class="[
+                  'badge',
+                  facturaDetalle.estado_fiscal === 'EMITIDA'
+                    ? 'badge-usd'
+                    : facturaDetalle.estado_fiscal === 'ERROR'
+                      ? 'badge-danger'
+                      : 'badge-amber'
+                ]"
+                style="margin-left: 0.4rem"
+              >
+                {{ facturaDetalle.estado_fiscal }}
+              </span>
+              <span v-if="facturaDetalle.respuesta_fiscal_raw?.emision?.sandbox" class="badge badge-amber" style="margin-left: 0.3rem">
+                SANDBOX
+              </span>
+            </div>
+            <div style="display: flex; gap: 0.4rem">
+              <a
+                v-if="facturaDetalle.url_pdf_fiscal"
+                :href="facturaDetalle.url_pdf_fiscal"
+                target="_blank"
+                rel="noopener noreferrer"
+                class="btn btn-dark btn-sm"
+              >
+                📄 PDF Fiscal
+              </a>
+              <button
+                v-if="authStore.isAdmin && facturaDetalle.estado_fiscal === 'ERROR' && facturaDetalle.estado === 'COMPLETADA'"
+                class="btn btn-primary btn-sm"
+                :disabled="reintentandoFiscal"
+                @click="reintentarEmisionFiscal(facturaDetalle)"
+              >
+                {{ reintentandoFiscal ? 'Reintentando...' : '↻ Reintentar Emisión Fiscal' }}
+              </button>
+            </div>
+          </div>
+
+          <div class="grid-3 mono" style="font-size: 0.76rem">
+            <div>
+              <div v-if="facturaDetalle.numero_factura_fiscal">Factura Fiscal: <strong>{{ facturaDetalle.numero_factura_fiscal }}</strong></div>
+              <div v-if="facturaDetalle.numero_control_fiscal">Nro. Control: <strong>{{ facturaDetalle.numero_control_fiscal }}</strong></div>
+              <div v-if="facturaDetalle.serial_maquina_fiscal">Serial Máquina: <strong>{{ facturaDetalle.serial_maquina_fiscal }}</strong></div>
+              <div v-if="facturaDetalle.numero_nota_credito_fiscal" style="color: var(--danger)">
+                Nota Crédito: <strong>{{ facturaDetalle.numero_nota_credito_fiscal }}</strong>
+              </div>
+            </div>
+            <div>
+              <div>Base Imponible: <strong>{{ tasaStore.formatVes(facturaDetalle.base_imponible_ves) }}</strong></div>
+              <div>Exento (E): <strong>{{ tasaStore.formatVes(facturaDetalle.monto_exento_ves) }}</strong></div>
+              <div>IVA (Bs.): <strong>{{ tasaStore.formatVes(facturaDetalle.monto_iva_ves) }}</strong></div>
+            </div>
+            <div>
+              <div>Base IGTF (Bs.): <strong>{{ tasaStore.formatVes(facturaDetalle.base_igtf_ves) }}</strong></div>
+              <div>IGTF 3% (Bs.): <strong style="color: #b45309">{{ tasaStore.formatVes(facturaDetalle.monto_igtf_ves) }}</strong></div>
+              <div>IGTF 3% (USD): <strong>{{ tasaStore.formatUsd(facturaDetalle.monto_igtf_usd) }}</strong></div>
+            </div>
           </div>
         </div>
 
