@@ -49,6 +49,8 @@ Ingrese a la dirección web local del sistema (por defecto `http://localhost:517
 
 Antes de emitir facturas fiscales legales en Venezuela, el **Administrador** debe configurar los datos del comercio en el módulo **Ajustes del Establecimiento** (`/configuracion`).
 
+![Configuración de Facturación Fiscal SENIAT](../imagenes/6_config_seniat.png)
+
 ### 3.1. Datos Obligatorios del Comercio
 - **Nombre del Establecimiento**, **Razón Social**, **RIF** (ej. `J-12345678-9`) y **Dirección Fiscal** (obligatorios para facturación SENIAT).
 - **Email** y **WhatsApp** (opcionales, se muestran en el encabezado del comprobante).
@@ -135,6 +137,9 @@ Los productos fraccionables se identifican con la etiqueta de su unidad (`M`, `K
 2. **Cantidad Personalizada**: Agregue el producto al ticket e introduzca la cantidad exacta con hasta 3 decimales (ejemplo: `1.350 M` de cable o `0.750 KG` de clavos).
 
 ### 6.3. Selector Fiscal SENIAT y Datos del Cliente en el Ticket
+
+![POS con Selector de Emisión Fiscal SENIAT](../imagenes/7_pos_seniat.png)
+
 1. Si el modo fiscal SENIAT está activo en Ajustes, en la parte superior del **Ticket de Venta Bimonetario** verá el selector de emisión (`Nota / No Fiscal`, `Imprenta Digital`, `Impresora Fiscal`) junto con la etiqueta `SANDBOX` si está en modo pruebas.
 2. Introduzca la **Cédula o RIF** del cliente en el campo obligatorio y pulse **Buscar** (o `Enter`).
    - El sistema normaliza automáticamente formatos venezolanos comunes (ej. `12345678` → `V-12345678`, `V12345678` → `V-12345678`, `J401234567` → `J-40123456-7`).
@@ -226,6 +231,8 @@ Al abrir el detalle de una factura fiscal se muestra el bloque **🏛️ Datos F
 - Estado fiscal (`EMITIDA`, `ERROR`, `ANULADA`) y distintivo `SANDBOX` si fue simulada.
 - Nro. de Factura Fiscal, Nro. de Control SENIAT o Serial de Máquina Fiscal, y Nro. de Nota de Crédito (si fue anulada).
 - Desglose tributario en Bolívares (`Base Imponible`, `Exento`, `IVA`, `Base IGTF` e `IGTF 3%`).
+
+![Detalle de Factura Fiscal SENIAT](../imagenes/8_detalle_fiscal_seniat.png)
 
 ### 10.2. Reintento de Emisión Fiscal (Solo Administrador)
 Si una factura fiscal quedó en estado `ERROR` por una falla temporal de conexión con la Imprenta Digital o el Spooler local, la venta y su Kardex permanecen intactos. El administrador puede abrir su detalle en `/ventas` y pulsar **↻ Reintentar Emisión Fiscal** sin duplicar la venta ni volver a descontar stock.

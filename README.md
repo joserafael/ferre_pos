@@ -116,6 +116,27 @@ Consulta completa de todos los movimientos de inventario con precisión de 3 dec
 
 ---
 
+### 6. Ajustes del Establecimiento y Modo Fiscal SENIAT
+Panel de configuración para activar la facturación legal SENIAT (Imprenta Digital SNAT/2024/000102 e Impresora Fiscal SNAT/2024/000121), modo Sandbox, alícuota IGTF 3% y prueba de conexión.
+
+![Configuración Fiscal SENIAT](./imagenes/6_config_seniat.png)
+
+---
+
+### 7. POS con Selector de Emisión Fiscal SENIAT
+Selector en vivo por venta para alternar entre `Nota / No Fiscal`, `Imprenta Digital` e `Impresora Fiscal`, con validación automática de RIF/Cédula venezolano.
+
+![POS con Selector Fiscal SENIAT](./imagenes/7_pos_seniat.png)
+
+---
+
+### 8. Detalle de Factura Fiscal SENIAT (VES / USD)
+Desglose tributario en Bolívares (Base Imponible, Exento, IVA, Base IGTF e IGTF 3%), fecha en español (`DD/MM/AAAA AM/PM`), serial de máquina o número de control SENIAT.
+
+![Detalle de Factura Fiscal SENIAT](./imagenes/8_detalle_fiscal_seniat.png)
+
+---
+
 ## Estructura del Proyecto
 
 ```text
