@@ -4,6 +4,7 @@ namespace Tests\Api;
 
 use App\Database\Seeds\InitialFerrePosSeeder;
 use App\Libraries\JwtLib;
+use App\Models\CajaSesionModel;
 use App\Models\ProductoModel;
 use CodeIgniter\Test\CIUnitTestCase;
 use CodeIgniter\Test\DatabaseTestTrait;
@@ -32,6 +33,18 @@ final class VentasApiTest extends CIUnitTestCase
         $jwt = new JwtLib();
         $this->adminToken  = $jwt->encode(['uid' => 1, 'username' => 'admin', 'rol' => 'ADMIN']);
         $this->cajeroToken = $jwt->encode(['uid' => 2, 'username' => 'cajero', 'rol' => 'CAJERO']);
+
+        $cajaModel = new CajaSesionModel();
+        if (!$cajaModel->getSesionAbierta(2)) {
+            $cajaModel->insert([
+                'usuario_id'         => 2,
+                'estado'             => 'ABIERTA',
+                'monto_apertura_usd' => 100.00,
+                'monto_apertura_ves' => 0.00,
+                'tasa_apertura'      => 42.5000,
+                'abierta_at'         => date('Y-m-d H:i:s'),
+            ]);
+        }
     }
 
     public function testCajeroPuedeCrearVentaMultipago(): void

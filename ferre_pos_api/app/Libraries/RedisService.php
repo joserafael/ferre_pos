@@ -46,7 +46,9 @@ class RedisService
             $host        = $redisConfig['host'] ?? (function_exists('env') ? env('REDIS_HOST', 'redis') : (getenv('REDIS_HOST') ?: 'redis'));
             $port        = (int) ($redisConfig['port'] ?? (function_exists('env') ? env('REDIS_PORT', 6379) : (getenv('REDIS_PORT') ?: 6379)));
             $password    = $redisConfig['password'] ?? (function_exists('env') ? env('REDIS_PASSWORD', null) : (getenv('REDIS_PASSWORD') ?: null));
-            $database    = (int) ($redisConfig['database'] ?? 0);
+            $database    = (defined('ENVIRONMENT') && ENVIRONMENT === 'testing')
+                ? 15
+                : (int) ($redisConfig['database'] ?? 0);
             $timeout     = (float) ($redisConfig['timeout'] ?? 1.5);
             if ($timeout <= 0) {
                 $timeout = 1.5;
@@ -114,6 +116,10 @@ class RedisService
 
     public static function getTasaActiva(): ?array
     {
+        if (defined('ENVIRONMENT') && ENVIRONMENT === 'testing') {
+            return null;
+        }
+
         $redis = self::getClient();
         if (!$redis) {
             return null;
