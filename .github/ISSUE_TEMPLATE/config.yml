@@ -1,0 +1,5 @@
+blank_issues_enabled: true
+contact_links:
+  - name: Reportar vulnerabilidad de seguridad
+    url: https://josecamejo.com.br/#contact
+    about: Por favor no abras issues públicos para vulnerabilidades de seguridad. Consulta SECURITY.md.
